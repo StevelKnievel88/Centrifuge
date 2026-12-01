@@ -431,10 +431,10 @@ TrackAnalyser::KickAlign TrackAnalyser::kickOffset (const TrackAudio& a, const s
         }
     };
 
-    const int pad = (int) (0.12 * sr);                 // room for the filters to settle either side
+    const int pad = (int) (0.16 * sr);                 // room for the filters to settle either side
     const int half = (int) (0.075 * sr);               // the part looked at: +-75 ms around the beat
     const int smooth = juce::jmax (1, (int) (smoothSec * sr));   // averages out the kick's own cycles
-    std::vector<double> x, e;
+    std::vector<double> x, e, xr, lb;
     struct Hit { double off, w, body = 0.0; };
     std::vector<Hit> hits;
 
@@ -447,6 +447,7 @@ TrackAnalyser::KickAlign TrackAnalyser::kickOffset (const TrackAudio& a, const s
         const int n = (int) (s1 - s0);
         x.resize ((size_t) n);
         for (int i = 0; i < n; ++i) x[(size_t) i] = 0.5 * ((double) a.left[(size_t) (s0 + i)] + (double) a.right[(size_t) (s0 + i)]);
+        xr = x;   // the full range, for the kick's attack
         run (x, f1, false); run (x, f2, false); run (x, f2, true); run (x, f1, true);
 
         // energy, smoothed with a centred window (no time shift)
@@ -465,7 +466,9 @@ TrackAnalyser::KickAlign TrackAnalyser::kickOffset (const TrackAudio& a, const s
         int pk = lo;
         for (int i = lo; i <= hi; ++i) if (e[(size_t) i] > e[(size_t) pk]) pk = i;
         double base = e[(size_t) pk];
-        for (int i = juce::jmax (0, pk - (int) (0.06 * sr)); i < pk - (int) (0.002 * sr); ++i) base = juce::jmin (base, e[(size_t) i]);
+        // the level before the kick: look back far enough to get past a kick that keeps swelling for a while after it
+        // starts (the quiet gap before a kick is the lowest point in the 150 ms ahead of its peak)
+        for (int i = juce::jmax (0, pk - (int) (0.15 * sr)); i < pk - (int) (0.002 * sr); ++i) base = juce::jmin (base, e[(size_t) i]);
         const double peak = e[(size_t) pk], rise = peak - base;
         if (! (peak > 1.0e-9) || rise < 0.5 * peak) continue;   // no clear kick here (bass running through, or silence)
 
@@ -474,7 +477,43 @@ TrackAnalyser::KickAlign TrackAnalyser::kickOffset (const TrackAudio& a, const s
         while (i > 0 && e[(size_t) i - 1] > thr) --i;
         if (i <= 0 || i < lo - (int) (0.03 * sr)) continue;
         const double y0 = e[(size_t) i - 1], y1 = e[(size_t) i];
-        const double onset = (i - 1) + (y1 > y0 ? (thr - y0) / (y1 - y0) : 1.0);
+        double onset = (i - 1) + (y1 > y0 ? (thr - y0) / (y1 - y0) : 1.0);
+
+        // That's where the kick's low thump starts. Many kicks (psytrance especially) open with a short burst of
+        // high "zap" / click, 5-25 ms before the thump: the kick really starts there. Look back up to 35 ms for the
+        // sharpest jump in the full-range level (1 ms resolution, in dB) and start the kick at that jump if it's a
+        // clear one.
+        {
+            const int h = juce::jmax (1, (int) (0.001 * sr));
+            const int w = juce::jmax (1, (int) (0.001 * sr));
+            lb.assign ((size_t) n, -200.0);
+            double ac = 0.0;
+            for (int j = 0; j < n; ++j)
+            {
+                ac += xr[(size_t) j] * xr[(size_t) j];
+                if (j >= w) ac -= xr[(size_t) (j - w)] * xr[(size_t) (j - w)];
+                const int at = j - w / 2;
+                if (at >= 0) lb[(size_t) at] = 10.0 * std::log10 (juce::jmax (1.0e-12, ac / w));
+            }
+            const int io = (int) onset;
+            const int from = juce::jmax (2 * h, io - (int) (0.035 * sr)), to = juce::jmin (n - 2 * h - 1, io + (int) (0.003 * sr));
+            int best = -1; double bestJump = 0.0;
+            for (int j = from; j <= to; ++j)
+            {
+                // level over the 2 ms after against the 2 ms before
+                const double jump = juce::jmin (lb[(size_t) (j + h)], lb[(size_t) (j + 2 * h)]) - juce::jmax (lb[(size_t) (j - h)], lb[(size_t) (j - 2 * h)]);
+                if (jump > bestJump) { bestJump = jump; best = j; }
+            }
+            if (best > 0 && bestJump >= 6.0)
+            {
+                // the start: where the level first climbs past halfway (in dB) between before and after
+                const double pre = juce::jmax (lb[(size_t) (best - h)], lb[(size_t) (best - 2 * h)]);
+                const double mid = pre + 0.5 * bestJump;
+                int k = best + h;
+                while (k > best - 2 * h && lb[(size_t) k - 1] >= mid) --k;
+                onset = juce::jmin (onset, (double) k);
+            }
+        }
         // body: the energy over the 80 ms from the start - a kick rings on, a bass note between kicks is short
         double body = 0.0;
         const int b1 = juce::jmin (n - 1, i + (int) (0.08 * sr));

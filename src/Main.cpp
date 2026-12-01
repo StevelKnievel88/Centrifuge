@@ -713,7 +713,7 @@ static int runCommandLine (const juce::StringArray& args)
             kl << "  " << juce::String ((int) std::lround (fracs[k] * 100)) << "% rise " << juce::String (m, 1);
         }
         out (kl);
-        out ("(the new grid uses 15%; the threshold closest to 0 there matches where rekordbox puts its beats)");
+        out ("(the new grid uses 5% for the thump, then moves back to the start of the kick's attack)");
         if (! args.contains ("--no-report"))
         {
             const auto f = juce::File::getSpecialLocation (juce::File::userDesktopDirectory).getChildFile ("Centrifuge grid test.txt");
