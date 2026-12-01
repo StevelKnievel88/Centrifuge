@@ -351,7 +351,7 @@ TrackAnalyser::Result TrackAnalyser::analyse (const TrackAudio& audio, const Opt
             std::cerr << "kick align " << ka.offsetSec * 1000.0 << " ms from " << ka.used << "/" << ka.total << " beats, spread " << ka.spreadMs << " ms" << std::endl;
         if (ka.ok)
         {
-            t0 += ka.offsetSec;
+            t0 += ka.offsetSec - opt.kickLeadSec;
             t0 -= std::floor (t0 / beatSec) * beatSec;
         }
     }

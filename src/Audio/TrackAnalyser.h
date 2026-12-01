@@ -19,6 +19,7 @@ public:
         double kickFrac = 0.05;                  // where on the kick's rise its "start" is (0 = first movement, 1 = its peak)
         double kickCutoffHz = 200.0;             // the low end the kick is found in (a kick starts higher and sweeps down)
         double kickSmoothSec = 0.005;            // energy smoothing
+        double kickLeadSec = 0.002;              // the beat sits this much before the measured attack (checked by ear)
     };
 
     struct Result
