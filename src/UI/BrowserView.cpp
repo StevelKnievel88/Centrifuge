@@ -247,6 +247,7 @@ BrowserView::BrowserView (LibraryManager& lib, StemManager& stems) : library (li
     hdr.addColumn ("Title", 2, 300, 100, 2000);
     hdr.addColumn ("Preview", 11, 130, 70, 400);
     hdr.addColumn ("Artist", 3, 200, 80, 1000);
+    hdr.addColumn ("Album", 18, 160, 60, 1000);
     hdr.addColumn ("BPM", 4, 64, 50, 90);
     hdr.addColumn ("Key", 5, 50, 40, 80);
     hdr.addColumn ("Time", 6, 60, 50, 90);
@@ -589,6 +590,7 @@ void BrowserView::applyFilter()
                 case 5: c = x.key.compareNatural (y.key); break;
                 case 6: c = x.durationSec < y.durationSec ? -1 : (x.durationSec > y.durationSec ? 1 : 0); break;
                 case 7: c = x.genre.compareNatural (y.genre); break;
+                case 18: c = x.album.compareNatural (y.album); break;
                 case 9: c = x.numCues - y.numCues; break;
                 case 10: c = (int) x.versionsDiffer - (int) y.versionsDiffer; break;
                 case 12: c = x.rating - y.rating; break;
@@ -725,6 +727,7 @@ void BrowserView::paintCell (juce::Graphics& g, int row, int col, int w, int h, 
             break;
         }
         case 7: s = t.genre; g.setColour (Theme::textDim); break;
+        case 18: s = t.album; g.setColour (Theme::textDim); break;
         case 8:
         {
             const int q = stemQualityOf (t);
