@@ -1550,6 +1550,7 @@ void PrepView::showPhraseMenu (int index, juce::Rectangle<float> area)
     if (index == (int) list.size() - 1)
     {
         // the last phrase runs to the end of the track unless it's given its own end (a reverb tail after it, say)
+        if (index > 0) m.addItem (6, "Remove it (the phrase before ends where this one started; the audio after plays on)");
         m.addItem (4, "End it at the playhead (nearest beat)");
         m.addItem (5, "End it at the end of the track", p.endSec > p.startSec);
     }
@@ -1571,6 +1572,14 @@ void PrepView::showPhraseMenu (int index, juce::Rectangle<float> area)
             if (at > p.startSec + 0.05) { auto q = p; q.endSec = at; ed.setPhrase (deckIndex, index, q); }
         }
         else if (r == 5) { auto q = p; q.endSec = -1.0; ed.setPhrase (deckIndex, index, q); }
+        else if (r == 6 && index > 0)
+        {
+            // the phrase before becomes the last one, ending where this one began (not stretched to the track's end)
+            auto prev = ed.phrases (deckIndex)[(size_t) index - 1];
+            prev.endSec = p.startSec;
+            ed.deletePhrase (deckIndex, index);
+            ed.setPhrase (deckIndex, index - 1, prev);
+        }
         else if (handleCueColourMenu (r, 100, screen, p.colour, setColour)) {}
     });
 }
