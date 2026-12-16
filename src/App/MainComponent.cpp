@@ -791,7 +791,12 @@ void MainComponent::timerCallback()
         }
         if (recorder.isRecording()) recButton.repaint();   // the flashing dot
     }
-    if (std::abs (engine.getMasterPeak() - shownPeak) > 0.01f) { shownPeak = engine.getMasterPeak(); repaint (masterArea); }
+    if (std::abs (engine.getMasterPeakL() - shownPeak) > 0.01f || std::abs (engine.getMasterPeakR() - shownPeakR) > 0.01f)
+    {
+        shownPeak = engine.getMasterPeakL();
+        shownPeakR = engine.getMasterPeakR();
+        repaint (masterArea);
+    }
     const bool newXdj = midi.isXdjConnected();
     const auto newAudio = engine.getDeviceDescription();
     const double newCpu = engine.getCpuUsage();
@@ -853,15 +858,23 @@ void MainComponent::paint (juce::Graphics& g)
         leftmostPill = pr.getX();
     }
     {
-        // master volume: label, and a peak meter under the slider
+        // master volume: label, and a stereo peak meter (L over R) under the slider, exactly as wide as its track
         auto mr = masterArea.toFloat();
         psyched::paintLabel (g, "MASTER", mr.removeFromLeft (52.0f), juce::Justification::centredLeft, Theme::textDim, 9.5f);
-        auto meter = masterVolume.getBounds().toFloat().removeFromBottom (3.0f).reduced (6.0f, 0.0f);
-        g.setColour (psyched::Colours::edge2);
-        g.fillRect (meter);
-        const float pk = juce::jlimit (0.0f, 1.0f, shownPeak);
-        g.setColour (pk > 0.98f ? Theme::bad : pk > 0.7f ? Theme::warn : Theme::good);
-        g.fillRect (meter.withWidth (meter.getWidth() * std::sqrt (pk)));
+        const float x0 = (float) masterVolume.getX() + masterVolume.getPositionOfValue (masterVolume.getMinimum());
+        const float x1 = (float) masterVolume.getX() + masterVolume.getPositionOfValue (masterVolume.getMaximum());
+        auto meters = masterMeters.toFloat().withLeft (x0).withRight (x1);
+        const float bh = (meters.getHeight() - 1.0f) * 0.5f;
+        const float pks[2] = { shownPeak, shownPeakR };
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            auto bar = meters.withHeight (bh).translated (0.0f, ch * (bh + 1.0f));
+            g.setColour (psyched::Colours::edge2);
+            g.fillRect (bar);
+            const float pk = juce::jlimit (0.0f, 1.0f, pks[ch]);
+            g.setColour (pk > 0.98f ? Theme::bad : pk > 0.7f ? Theme::warn : Theme::good);
+            g.fillRect (bar.withWidth (bar.getWidth() * std::sqrt (pk)));
+        }
     }
     auto pill = [&] (const juce::String& text, juce::Colour dot, float w)
     {
@@ -911,7 +924,11 @@ void MainComponent::resized()
                                                                        * PhaseMeter::bracketStep + 2.0f) : 0;   // one set of brackets (shared between the meters)
     topBar = r.removeFromTop (52 + bracketRoom);
     masterArea = topBar.withSizeKeepingCentre (topBar.getWidth(), 34).reduced (10, 0).removeFromRight (190);
-    masterVolume.setBounds (masterArea.withTrimmedLeft (54).reduced (0, 6));
+    {
+        auto sa = masterArea.withTrimmedLeft (54).reduced (0, 3);
+        masterMeters = sa.removeFromBottom (7);   // L and R, 3 px each
+        masterVolume.setBounds (sa);
+    }
     recButton.setBounds (masterArea.getX() - 112, masterArea.getY(), 104, masterArea.getHeight());   // as tall as the status boxes
 
     // page buttons, a little apart

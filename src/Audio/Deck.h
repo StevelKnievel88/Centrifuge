@@ -82,7 +82,7 @@ public:
         loopIn, loopOut, reloopExit, beatLoop, loopHalve, loopDouble, loopOff,
         beatJump, syncToggle, syncSet, masterSet, keyLockToggle, keyLockSet, quantizeToggle, seekFraction, seekSeconds,
         stemGain, stemMuteToggle, stemSolo, stemReset, eject, shift, keyShiftBy, keyShiftSet,
-        quantizeSet, hotCueColour,
+        quantizeSet, hotCueColour, hotLoopScale,
         locatorAdd, locatorDelete, locatorDeleteNearest, locatorColour,
         skipIn, skipOut, skipSet, skipAdd, skipDelete, skipDeleteNearest, skipsToggle, skipsSet,
         locatorLoopMode,  // index = locator, value = mode (0 normal, 1 active, 2 cycle), value2 = cycles
@@ -259,7 +259,7 @@ private:
     inline void frameAt (int64_t idx, float& l, float& r, const float* g) const noexcept;
     inline void sampleAt (double p, float& l, float& r, const float* g) const noexcept;
     void addLocator (double sec, juce::Colour colour, double endSec = -1.0, int mode = 0, int cycles = 4);
-    bool loopAtPlayhead (double now) const noexcept;   // a loop is set and engaged, or stopped at its start
+    bool loopAtPlayhead (double now) const noexcept;   // a loop is set and on (not after loop exit)
     void endAutoLoop() noexcept { autoLoc = -1; cyclesLeft = 0; }
     int nearestLocator (double sec, double within) const noexcept;
     void addSkip (double from, double to);

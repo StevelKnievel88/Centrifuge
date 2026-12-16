@@ -684,6 +684,14 @@ void PrepView::paintList (juce::Graphics& g, juce::Rectangle<float> r)
                 const double len = st.hotEnd[(size_t) e.index].load() - st.hotStart[(size_t) e.index].load();
                 const double beats = bpm > 0.0 ? len * bpm / 60.0 : 0.0;
                 detail = "loop " + (beats > 0.0 ? juce::String (beats, std::abs (beats - std::round (beats)) < 0.05 ? 0 : 1) + " beats" : formatTime (len));
+                // < > halve / double the loop's length
+                auto dbl = row.removeFromRight (20.0f).reduced (1.0f, 4.0f);
+                auto hlv = row.removeFromRight (20.0f).reduced (1.0f, 4.0f);
+                row.removeFromRight (2.0f);
+                chip (g, hlv, "<", false, Theme::accent, {});
+                chip (g, dbl, ">", false, Theme::accent, {});
+                regions.push_back ({ hlv, "hl:" + juce::String (e.index) + ":0.5", 16 });
+                regions.push_back ({ dbl, "hl:" + juce::String (e.index) + ":2", 16 });
             }
         }
         else if (pi >= 0)
@@ -961,6 +969,15 @@ void PrepView::mouseDown (const juce::MouseEvent& e)
         // start dragging a phrase to a new place in the play order
         dragPhrase = r->action.fromFirstOccurrenceOf (":", false, false).getIntValue();   // its place in the play order
         dragTarget = -1;
+        return;
+    }
+    if (r->kind == 16)   // hot loop < > : halve / double its length
+    {
+        if (! e.mods.isPopupMenu())
+        {
+            const auto parts = juce::StringArray::fromTokens (r->action, ":", "");
+            post (Deck::Cmd::hotLoopScale, parts[2].getDoubleValue(), parts[1].getIntValue());
+        }
         return;
     }
     if (r->kind == 15 && ! e.mods.isPopupMenu())
@@ -1530,6 +1547,12 @@ void PrepView::showPhraseMenu (int index, juce::Rectangle<float> area)
     m.addSeparator();
     m.addItem (2, "Rename...");
     m.addItem (3, "Move its start to the playhead");
+    if (index == (int) list.size() - 1)
+    {
+        // the last phrase runs to the end of the track unless it's given its own end (a reverb tail after it, say)
+        m.addItem (4, "End it at the playhead (nearest beat)");
+        m.addItem (5, "End it at the end of the track", p.endSec > p.startSec);
+    }
     m.addItem (1, "Delete");
     const auto screen = localAreaToGlobal (area.toNearestInt());
     juce::Component::SafePointer<PrepView> safe (this);
@@ -1541,6 +1564,13 @@ void PrepView::showPhraseMenu (int index, juce::Rectangle<float> area)
         if (r == 1) ed.deletePhrase (deckIndex, index);
         else if (r == 2) safe->startRename (safe->entryFor (3, index));
         else if (r == 3) { auto q = p; q.startSec = safe->deck().state().positionSec.load(); ed.setPhrase (deckIndex, index, q); }
+        else if (r == 4 && safe->track != nullptr)
+        {
+            double at = safe->deck().state().positionSec.load();
+            if (safe->track->grid.isValid()) at = safe->track->grid.timeAtBeat (std::round (safe->track->grid.beatPosition (at)));
+            if (at > p.startSec + 0.05) { auto q = p; q.endSec = at; ed.setPhrase (deckIndex, index, q); }
+        }
+        else if (r == 5) { auto q = p; q.endSec = -1.0; ed.setPhrase (deckIndex, index, q); }
         else if (handleCueColourMenu (r, 100, screen, p.colour, setColour)) {}
     });
 }

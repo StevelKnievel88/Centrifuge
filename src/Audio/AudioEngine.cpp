@@ -406,14 +406,18 @@ void AudioEngine::render (float* const* outputs, int numOutputs, int numSamples)
                     outputs[c][i] *= masterNow + (target - masterNow) * (float) (i + 1) / (float) numSamples;
         masterNow = target;
     }
-    float pk = 0.0f;
+    // left and right peaks (a mono output shows on both)
+    float pkc[2] = { 0.0f, 0.0f };
     for (int c = 0; c < juce::jmin (2, numOutputs); ++c)
         if (outputs[c] != nullptr)
         {
             auto r = juce::FloatVectorOperations::findMinAndMax (outputs[c], numSamples);
-            pk = juce::jmax (pk, std::abs (r.getStart()), std::abs (r.getEnd()));
+            pkc[c] = juce::jmax (std::abs (r.getStart()), std::abs (r.getEnd()));
         }
-    masterPeak = juce::jmax (pk, masterPeak.load() * 0.9f);
+    if (numOutputs < 2 || outputs[1] == nullptr) pkc[1] = pkc[0];
+    masterPeakL = juce::jmax (pkc[0], masterPeakL.load() * 0.9f);
+    masterPeakR = juce::jmax (pkc[1], masterPeakR.load() * 0.9f);
+    masterPeak = juce::jmax (masterPeakL.load(), masterPeakR.load());
 }
 
 } // namespace orbit

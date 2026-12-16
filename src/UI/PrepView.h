@@ -58,7 +58,7 @@ public:
 
 private:
     struct Region { juce::Rectangle<float> r; juce::String action; int kind; };   // kind: 0 button, 1 overview, 2 zoom wave, 3 pad, 4 list row, 5 bpm,
-                                                                                    //       6 list colour icon, 7 list delete (x), 8 list loop mode
+                                                                                    //       6 list colour icon, 7 list delete (x), 8 list loop mode, 16 hot loop length < >
     struct ListEntry { double time; int kind; int index; };                        // kind 0 locator, 1 skip, 2 hot cue, 3 phrase, 5 stem locator, 6 note
 
     void timerCallback() override;

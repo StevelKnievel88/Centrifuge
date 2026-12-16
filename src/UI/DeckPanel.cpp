@@ -400,9 +400,10 @@ void DeckPanel::paint (juce::Graphics& g)
                 g.setColour (juce::Colours::black.withAlpha (0.28f));
                 g.fillRect (juce::Rectangle<float> (r.getX(), r.getY(), px - r.getX(), r.getHeight()));
 
-                if (st.loopInSec.load() >= 0 && st.loopOutSec.load() > st.loopInSec.load())
+                const double lpIn = st.loopInSec.load(), lpOut = st.loopOutSec.load(), lpPos = st.positionSec.load();
+                if (st.loopActive.load() && lpIn >= 0 && lpOut > lpIn && lpPos >= lpIn - 0.005 && lpPos <= lpOut + 0.005)
                 {
-                    g.setColour (Theme::accent.withAlpha (st.loopActive.load() ? 0.45f : 0.2f));
+                    g.setColour (Theme::accent.withAlpha (0.45f));
                     g.fillRect (juce::Rectangle<float>::leftTopRightBottom (xOf (st.loopInSec.load()), r.getY(),
                                                                             juce::jmax (xOf (st.loopInSec.load()) + 2.0f, xOf (st.loopOutSec.load())), r.getBottom()));
                 }

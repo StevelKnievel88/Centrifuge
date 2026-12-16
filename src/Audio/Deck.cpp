@@ -264,8 +264,10 @@ void Deck::loadTrack (LoadedTrack* t)
 
 bool Deck::loopAtPlayhead (double now) const noexcept
 {
-    if (loopIn < 0.0 || loopOut <= loopIn) return false;
-    return loopActive || (! playing && std::abs (now - loopIn) < 0.03);
+    // Only a loop that's on: after loop exit its in / out are kept for reloop, but a hot cue or marker set there
+    // then is an ordinary one.
+    juce::ignoreUnused (now);
+    return loopActive && loopIn >= 0.0 && loopOut > loopIn;
 }
 
 void Deck::addLocator (double sec, juce::Colour colour, double endSec, int mode, int cycles)
@@ -620,6 +622,30 @@ void Deck::apply (const Command& c)
             }
             break;
 
+        case Cmd::hotLoopScale:
+            // value: 0.5 halves, 2 doubles a hot loop (in beats when there's a grid); a loop playing from it follows
+            if (c.down && c.index >= 0 && c.index < 8 && hotSet[(size_t) c.index] && hot[(size_t) c.index].isLoop())
+            {
+                auto& h = hot[(size_t) c.index];
+                const double oldEnd = h.endSec;
+                double newEnd;
+                if (haveGrid)
+                {
+                    const auto& g = track->grid;
+                    const double b0 = g.beatPosition (h.startSec), beats = g.beatPosition (h.endSec) - b0;
+                    newEnd = g.timeAtBeat (b0 + juce::jlimit (1.0 / 32.0, 512.0, beats * c.value));
+                }
+                else
+                    newEnd = h.startSec + juce::jlimit (0.005, 600.0, (h.endSec - h.startSec) * c.value);
+                if (newEnd > h.startSec + 0.001)
+                {
+                    h.endSec = newEnd;
+                    if (std::abs (loopIn - h.startSec) < 0.002 && std::abs (loopOut - oldEnd) < 0.002) loopOut = newEnd;
+                    cueEdited();
+                }
+            }
+            break;
+
         case Cmd::memoryCuePrev:
         case Cmd::memoryCueNext:
         {
@@ -654,7 +680,11 @@ void Deck::apply (const Command& c)
                     addLocator (loopIn, juce::Colour (loopColour), loopOut);   // a loop locator
                     break;
                 }
-                const double at = c.value >= 0.0 ? quantizeTime (c.value) : (playing ? quantizeTime (now) : cuePoint);
+                // stopped: the beat nearest the playhead (wherever it was moved to, cue pressed or not)
+                double at;
+                if (c.value >= 0.0) at = quantizeTime (c.value);
+                else if (playing) at = quantizeTime (now);
+                else at = track->grid.isValid() ? track->grid.snap (now) : now;
                 addLocator (at, juce::Colour (0xffe62828));
             }
             break;

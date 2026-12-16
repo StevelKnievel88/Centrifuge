@@ -48,7 +48,8 @@ public:
     std::map<int, double> loudness;   // by track serial (dB)
     juce::Rectangle<int> masterArea;
     juce::Slider masterVolume;
-    float shownPeak = 0.0f;
+    float shownPeak = 0.0f, shownPeakR = 0.0f;   // master meter, left / right
+    juce::Rectangle<int> masterMeters;           // the two meters under the master slider
 
     // Used by the command-line demo / preview mode
     AudioEngine& getEngine() { return engine; }

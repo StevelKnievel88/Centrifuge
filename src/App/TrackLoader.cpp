@@ -100,7 +100,9 @@ std::vector<PlaySegment> TrackLoader::compilePlayMap (const std::vector<Phrase>&
             }
     for (int i = 0; i < n; ++i) if (! used[(size_t) i]) { order.push_back (i); passes.push_back (phrases[(size_t) i].repeats); }
 
-    auto endOf = [&] (int i) { return i + 1 < n ? phrases[(size_t) i + 1].startSec : length; };
+    // the last phrase ends at its own end when it has one; what's after it (a tail) plays once, at the end
+    const double lastEnd = phrases[(size_t) n - 1].endSec > phrases[(size_t) n - 1].startSec ? juce::jmin (length, phrases[(size_t) n - 1].endSec) : length;
+    auto endOf = [&] (int i) { return i + 1 < n ? phrases[(size_t) i + 1].startSec : lastEnd; };
     if (phrases[0].startSec > 0.01) map.push_back ({ 0.0, phrases[0].startSec });   // anything before the first phrase
     for (size_t k = 0; k < order.size(); ++k)
     {
@@ -112,6 +114,11 @@ std::vector<PlaySegment> TrackLoader::compilePlayMap (const std::vector<Phrase>&
             if (! map.empty() && std::abs (map.back().end - s) < 0.001) map.back().end = e;   // carries straight on
             else map.push_back ({ s, e });
         }
+    }
+    if (lastEnd < length - 0.01)
+    {
+        if (! map.empty() && std::abs (map.back().end - lastEnd) < 0.001) map.back().end = length;
+        else map.push_back ({ lastEnd, length });
     }
     if (map.size() == 1 && map[0].start < 0.01 && map[0].end > length - 0.01) map.clear();   // nothing changed
     return map;
