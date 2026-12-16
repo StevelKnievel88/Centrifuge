@@ -219,7 +219,8 @@ jobs:
       - name: ASIO SDK
         shell: pwsh
         run: |
-          $urls = @("https://www.steinberg.net/asiosdk", "https://download.steinberg.net/sdk_downloads/asiosdk_2.3.3_2019-06-14.zip")
+          # the 2.3.3 SDK first: newer ones (ASIOInt32 as int) do not build with JUCE 8.0.10
+          $urls = @("https://download.steinberg.net/sdk_downloads/asiosdk_2.3.3_2019-06-14.zip", "https://www.steinberg.net/asiosdk")
           foreach ($u in $urls) {
             try {
               Invoke-WebRequest -Uri $u -OutFile asiosdk.zip -MaximumRedirection 10 -UseBasicParsing
