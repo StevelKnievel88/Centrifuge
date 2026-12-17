@@ -567,6 +567,307 @@ static int runCommandLine (const juce::StringArray& args)
         return 0;
     }
 
+    if (args.contains ("--rb-transfer"))
+    {
+        // ONE-OFF (to be removed): copies the beat grid, hot cues, memory cues, loops and phrases of rekordbox's
+        // STREAMING tracks onto downloaded copies of the same tracks already analysed in Centrifuge. The timing
+        // offset between the stream and the download is found by sliding rekordbox's stored waveform against the
+        // download's audio. Without --apply it only writes a report; with --apply it backs up library.db first.
+        //   Centrifuge.exe --rb-transfer [--apply] [--db "path\to\master.db"]
+        const bool apply = args.contains ("--apply");
+        // ---- timing: rekordbox's 150-per-second waveform against the download's -----------------------------------
+        auto rbEnvelope = [] (const AnlzWaveforms& w)
+        {
+            std::vector<float> e;
+            if (! w.detail3Band.empty())
+                for (size_t i = 0; i + 2 < w.detail3Band.size(); i += 3)
+                    e.push_back ((float) juce::jmax (w.detail3Band[i], w.detail3Band[i + 1], w.detail3Band[i + 2]));
+            else if (! w.detailRgb.empty())
+                for (size_t i = 0; i + 1 < w.detailRgb.size(); i += 2)
+                    e.push_back ((float) ((((w.detailRgb[i] << 8) | w.detailRgb[i + 1]) >> 2) & 0x1f));
+            else
+                for (auto v : w.detailMono) e.push_back ((float) (v & 0x1f));
+            return e;
+        };
+        // the download's peak level 150 times a second; column k covers [k / 150 + startSec, (k + 1) / 150 + startSec)
+        auto audioEnvelope = [] (const TrackAudio& a, double startSec = 0.0)
+        {
+            std::vector<float> e;
+            const double per = a.sampleRate / 150.0, s0f = startSec * a.sampleRate;
+            for (int64_t k = 0;; ++k)
+            {
+                const auto s0 = (int64_t) std::llround (s0f + k * per), s1 = (int64_t) std::llround (s0f + (k + 1) * per);
+                if (s0 < 0) { e.push_back (0.0f); continue; }
+                if (s1 > a.numFrames) break;
+                float pk = 0.0f;
+                for (auto s = s0; s < s1; ++s) pk = juce::jmax (pk, std::abs (0.5f * (a.left[(size_t) s] + a.right[(size_t) s])));
+                e.push_back (pk);
+            }
+            return e;
+        };
+        auto standardise = [] (std::vector<float>& v)
+        {
+            double m = 0, q = 0;
+            for (auto x : v) m += x;
+            m /= juce::jmax ((size_t) 1, v.size());
+            for (auto x : v) q += (x - m) * (x - m);
+            const double sd = std::sqrt (q / juce::jmax ((size_t) 1, v.size())) + 1e-9;
+            for (auto& x : v) x = (float) ((x - m) / sd);
+        };
+        // correlation of a[i] with b[i + lag], over where they overlap (Pearson-like, both standardised)
+        auto corrAt = [] (const std::vector<float>& a, const std::vector<float>& b, int lag)
+        {
+            const int i0 = juce::jmax (0, -lag), i1 = juce::jmin ((int) a.size(), (int) b.size() - lag);
+            if (i1 - i0 < 300) return -1.0;
+            double s = 0;
+            for (int i = i0; i < i1; ++i) s += (double) a[(size_t) i] * b[(size_t) (i + lag)];
+            return s / (i1 - i0);
+        };
+        auto decimate = [] (const std::vector<float>& v, int f)
+        {
+            std::vector<float> o;
+            for (size_t i = 0; i + (size_t) f <= v.size(); i += (size_t) f)
+            {
+                float m = v[i];
+                for (int j = 1; j < f; ++j) m = juce::jmax (m, v[i + (size_t) j]);
+                o.push_back (m);
+            }
+            return o;
+        };
+
+
+        // download time = rekordbox time + offset. Coarse (30 per second, +-60 s), then per column, then finer than a
+        // column by measuring the download's levels again on shifted columns (rekordbox's are 6.7 ms apart).
+        auto findOffset = [&] (std::vector<float> ea, const TrackAudio& au, double& match)
+        {
+            standardise (ea);
+            auto eb = audioEnvelope (au);
+            standardise (eb);
+            auto ca = decimate (ea, 5), cb = decimate (eb, 5);
+            standardise (ca); standardise (cb);
+            int bestLag = 0; double best = -2;
+            for (int lag = -1800; lag <= 1800; ++lag) { const double c = corrAt (ca, cb, lag); if (c > best) { best = c; bestLag = lag; } }
+            int fine = bestLag * 5; double fbest = -2;
+            for (int lag = bestLag * 5 - 8; lag <= bestLag * 5 + 8; ++lag) { const double c = corrAt (ea, eb, lag); if (c > fbest) { fbest = c; fine = lag; } }
+            double bestOff = fine / 150.0, bestC = fbest;
+            std::vector<std::pair<double, double>> curve;
+            for (int q = -16; q <= 16; ++q)   // +-4 ms in 0.25 ms steps
+            {
+                const double off = fine / 150.0 + q * 0.00025;
+                auto e2 = audioEnvelope (au, off);
+                standardise (e2);
+                const double c = corrAt (ea, e2, 0);
+                curve.push_back ({ off, c });
+                if (c > bestC) { bestC = c; bestOff = off; }
+            }
+            // centre of the peak: the middle of where it's within 1% of the best
+            double lo = bestOff, hi = bestOff;
+            for (auto& [o, c] : curve) if (c >= bestC - 0.01 * std::abs (bestC)) { lo = juce::jmin (lo, o); hi = juce::jmax (hi, o); }
+            match = bestC;
+            return 0.5 * (lo + hi);
+        };
+
+        // (test: --rb-offset-test <ANLZ .DAT> <audio file> prints the offset the transfer would use)
+        if (args.contains ("--rb-offset-test"))
+        {
+            const auto anlzT = loadAnlz (juce::File (argAfter ("--rb-offset-test")));
+            AudioFileLoader ld; juce::String e;
+            auto au = ld.load (juce::File (args[args.indexOf ("--rb-offset-test") + 2]), e);
+            if (au == nullptr) { std::cout << "can't load: " << e << std::endl; return 1; }
+            double mt = 0.0;
+            const double off = findOffset (rbEnvelope (anlzT.waveforms), *au, mt);
+            std::cout << "offset " << off * 1000.0 << " ms  match " << mt << std::endl;
+            return 0;
+        }
+        juce::String report;
+        auto out = [&report] (const juce::String& line) { std::printf ("%s\n", line.toRawUTF8()); std::fflush (stdout); report << line << "\n"; };
+        auto finish = [&] (int code)
+        {
+            const auto f = juce::File::getSpecialLocation (juce::File::userDesktopDirectory).getChildFile ("Centrifuge rekordbox transfer.txt");
+            if (f.replaceWithText (report) && ! args.contains ("--no-report")) f.startAsProcess();
+            return code;
+        };
+
+        AppSettings settings;
+        settings.load();
+        const auto dbFile = argAfter ("--db").isNotEmpty() ? juce::File (argAfter ("--db")) : defaultRekordboxDbFile();
+        auto rb = loadRekordboxMasterDb (dbFile, dbFile.getFileName().contains ("unlocked") ? juce::String() : defaultRekordboxDbKey());
+        if (rb == nullptr || rb->error.isNotEmpty())
+        {
+            out ("Couldn't read rekordbox's library (" + dbFile.getFullPathName() + "): " + (rb != nullptr ? rb->error : juce::String()));
+            return finish (1);
+        }
+        const auto libFile = AppSettings::folder().getChildFile ("library.db");
+        if (apply)
+        {
+            const auto backup = libFile.getSiblingFile ("library-before-rekordbox-transfer-" + juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S") + ".db");
+            if (! libFile.copyFileTo (backup)) { out ("Couldn't back up " + libFile.getFullPathName() + " - nothing changed. Is Centrifuge closed?"); return finish (1); }
+            out ("Backed up the library to " + backup.getFullPathName());
+        }
+        CentrifugeLibrary lib (libFile);
+        if (! lib.isOpen()) { out ("Couldn't open Centrifuge's library: " + lib.getError()); return finish (1); }
+
+        // ---- matching ------------------------------------------------------------------------------------------
+        auto norm = [] (juce::String s)
+        {
+            s = s.toLowerCase();
+            for (auto w : { "(original mix)", "[original mix]", "- original mix", "original mix" }) s = s.replace (w, " ");
+            juce::String o;
+            for (auto c : s) o << (juce::CharacterFunctions::isLetterOrDigit (c) ? c : juce::juce_wchar (' '));
+            return o.trim().replace ("  ", " ").replace ("  ", " ").replace ("  ", " ");
+        };
+        auto artistsOf = [&] (const juce::String& a)
+        {
+            auto s = " " + a.toLowerCase() + " ";
+            for (auto sep : { " feat. ", " feat ", " ft. ", " ft ", " vs. ", " vs ", " x ", " & ", " and " }) s = s.replace (sep, ",");
+            juce::StringArray parts = juce::StringArray::fromTokens (s.replace ("/", ","), ",", "");
+            juce::StringArray res;
+            for (auto& p : parts) { auto n = norm (p); if (n.isNotEmpty()) res.addIfNotAlreadyThere (n); }
+            return res;
+        };
+        auto shareArtist = [] (const juce::StringArray& x, const juce::StringArray& y)
+        {
+            if (x.isEmpty() || y.isEmpty()) return true;
+            for (auto& a : x) if (y.contains (a)) return true;
+            return false;
+        };
+
+        struct Cand { int rbIndex; juce::int64 id; bool exactTitle; double lenDiff; };
+        const auto libTracks = lib.allTracks();
+        std::map<juce::int64, const CentrifugeLibrary::Track*> byId;
+        for (auto& t : libTracks) byId[t.id] = &t;
+
+        std::vector<Cand> matches;
+        int streaming = 0, noMatch = 0, ambiguous = 0;
+        juce::StringArray noMatchLines, ambiguousLines;
+        for (int i = 0; i < (int) rb->tracks.size(); ++i)
+        {
+            const auto& r = rb->tracks[(size_t) i];
+            if (r.file.existsAsFile() || r.anlzBase == juce::File()) continue;   // only streaming tracks (no local file)
+            ++streaming;
+            const auto rt = norm (r.title); const auto ra = artistsOf (r.artist);
+            std::vector<Cand> c;
+            for (auto& t : libTracks)
+            {
+                if (! t.info.file.existsAsFile()) continue;
+                const auto lt = norm (t.info.title.isNotEmpty() ? t.info.title : t.info.file.getFileNameWithoutExtension());
+                const bool exact = lt == rt;
+                const bool fuzzy = ! exact && rt.length() >= 4 && lt.length() >= 4 && (lt.contains (rt) || rt.contains (lt));
+                if (! (exact || fuzzy) || ! shareArtist (ra, artistsOf (t.info.artist))) continue;
+                const double ld = r.durationSec > 0 ? std::abs (t.info.durationSec - r.durationSec) : 0.0;
+                if (ld > 30.0) continue;
+                c.push_back ({ i, t.id, exact, ld });
+            }
+            if (c.empty()) { ++noMatch; noMatchLines.add ("  " + r.artist + " - " + r.title); continue; }
+            std::sort (c.begin(), c.end(), [] (const Cand& a, const Cand& b) { return a.exactTitle != b.exactTitle ? a.exactTitle : a.lenDiff < b.lenDiff; });
+            if (c.size() > 1 && c[1].exactTitle == c[0].exactTitle && c[1].lenDiff - c[0].lenDiff < 2.0)
+            {
+                ++ambiguous;
+                ambiguousLines.add ("  " + r.artist + " - " + r.title + "  (could be: " + byId[c[0].id]->info.file.getFileName() + " / " + byId[c[1].id]->info.file.getFileName() + ")");
+                continue;
+            }
+            matches.push_back (c[0]);
+        }
+        // a download matched by more than one streaming track: keep the one with the most cues
+        {
+            std::map<juce::int64, int> best;
+            auto cueCount = [&] (int ri) { return (int) rb->tracks[(size_t) ri].dbCues.size(); };
+            for (int k = 0; k < (int) matches.size(); ++k)
+            {
+                auto it = best.find (matches[(size_t) k].id);
+                if (it == best.end() || cueCount (matches[(size_t) k].rbIndex) > cueCount (matches[(size_t) it->second].rbIndex)) best[matches[(size_t) k].id] = k;
+            }
+            std::vector<Cand> kept;
+            for (auto& [id, k] : best) kept.push_back (matches[(size_t) k]);
+            matches = kept;
+        }
+
+        out (juce::String (apply ? "APPLYING" : "DRY RUN (nothing changed - run with --apply to copy)") + ": "
+             + juce::String (streaming) + " streaming tracks in rekordbox, " + juce::String ((int) matches.size()) + " matched to downloads, "
+             + juce::String (ambiguous) + " unsure, " + juce::String (noMatch) + " not found");
+        out ({});
+        out ("status  offset ms  match  cues  len diff   rekordbox track  ->  download");
+
+        AudioFileLoader loader;
+        int applied = 0, checks = 0, fails = 0;
+        juce::StringArray checkLines;
+        for (auto& m : matches)
+        {
+            const auto& r = rb->tracks[(size_t) m.rbIndex];
+            const auto* lt = byId[m.id];
+            const auto anlz = loadAnlz (r.anlzBase);
+            const juce::String names = r.artist + " - " + r.title + "  ->  " + lt->info.file.getFileName();
+            auto ea = rbEnvelope (anlz.waveforms);
+            juce::String err;
+            auto audio = ea.size() > 600 ? loader.load (lt->info.file, err) : nullptr;
+            if (audio == nullptr)
+            {
+                ++fails;
+                out ("FAIL    " + juce::String (ea.size() > 600 ? "can't read the download: " + err : "rekordbox has no waveform for it") + "   " + names);
+                continue;
+            }
+            double fbest = 0.0;
+            const double offset = findOffset (ea, *audio, fbest);   // download time = rekordbox time + offset
+
+            const double lenDiff = audio->lengthSeconds() - r.durationSec;
+            // the same audio scores about 0.85 (rekordbox keeps 5-bit levels); another master or edit scores far lower
+            const bool good = fbest >= 0.7 && std::abs (lenDiff) <= 3.0;
+            const bool check = ! good && fbest >= 0.5;
+            auto v = CentrifugeLibrary::readRekordboxVersion (r);
+            int cueCount = (int) v.memory.size();
+            for (auto& h : v.hot) if (h) ++cueCount;
+            const juce::String line = juce::String (offset * 1000.0, 1).paddedLeft (' ', 9) + juce::String (fbest, 2).paddedLeft (' ', 7)
+                                    + juce::String (cueCount).paddedLeft (' ', 6) + juce::String (lenDiff, 1).paddedLeft (' ', 8) + " s   " + names;
+            if (! good)
+            {
+                if (check) { ++checks; out ("CHECK " + line); checkLines.add (names); }
+                else { ++fails; out ("FAIL  " + line); }
+                continue;
+            }
+            out ("OK    " + line);
+            if (! apply) { ++applied; continue; }
+
+            // shift everything by the offset, into Centrifuge's stored time (the MP3 correction taken off)
+            const double len = audio->lengthSeconds();
+            const double d = offset - (lt->info.file.hasFileExtension ("mp3") ? settings.mp3OffsetMs / 1000.0 : 0.0);
+            auto shiftCue = [&] (CuePoint& c) { c.startSec += d; if (c.endSec > 0.0) c.endSec += d; };
+            auto inRange = [&] (const CuePoint& c) { return c.startSec >= 0.0 && c.startSec < len; };
+            auto beats = v.beats;
+            for (auto& b : beats) b.timeSec += d;
+            beats.erase (std::remove_if (beats.begin(), beats.end(), [&] (const Beat& b) { return b.timeSec < 0.0 || b.timeSec > len; }), beats.end());
+            auto hot = v.hot;
+            for (auto& h : hot) if (h) { shiftCue (*h); if (! inRange (*h)) h.reset(); }
+            auto memory = v.memory;
+            for (auto& c : memory) shiftCue (c);
+            memory.erase (std::remove_if (memory.begin(), memory.end(), [&] (const CuePoint& c) { return ! inRange (c); }), memory.end());
+            auto phrases = anlz.phrases;
+            for (auto& p : phrases) { p.startSec += d; if (p.endSec > 0.0) p.endSec += d; }
+            phrases.erase (std::remove_if (phrases.begin(), phrases.end(), [&] (const Phrase& p) { return p.startSec < 0.0 || p.startSec >= len; }), phrases.end());
+
+            auto put = [&] (TrackVersion tv)
+            {
+                if (beats.size() >= 2) tv.beats = beats;
+                tv.hot = hot;
+                tv.memory = memory;
+                if (! phrases.empty()) tv.phrases = phrases;
+                tv.arrangement.clear();   // a rearrangement referred to the old phrase times
+                return tv;
+            };
+            const auto nrb = put (lt->rb), ncf = put (lt->cf);
+            lib.saveVersions (m.id, &nrb, &ncf);
+            if (r.bpm > 0.0) { auto info = lt->info; info.bpm = r.bpm; lib.setInfo (m.id, info); }
+            ++applied;
+        }
+
+        out ({});
+        out (juce::String (apply ? "Copied onto " : "Would copy onto ") + juce::String (applied) + " downloads.  CHECK (looked at, not copied): "
+             + juce::String (checks) + "   FAIL: " + juce::String (fails));
+        out ("offset = how much later the download's audio is than rekordbox's stream; match = how well the waveforms line up (1 = perfectly)");
+        if (ambiguousLines.size() > 0) { out ({}); out ("Unsure which download (skipped):"); for (auto& l : ambiguousLines) out (l); }
+        if (noMatchLines.size() > 0) { out ({}); out ("No download found:"); for (auto& l : noMatchLines) out (l); }
+        return finish (0);
+    }
+
     if (args.contains ("--make-grid-stick"))
     {
         // --make-grid-stick <out folder> <file.wav:bpm:first beat sec> ...: a USB stick of test tracks with their true
