@@ -260,10 +260,9 @@ void Deck::loadTrack (LoadedTrack* t)
     skipPending = -1.0;
     xfRemain = 0;
 
+    // a newly loaded track sits at its very beginning (not the first marker)
     cuePoint = 0.0;
-    if (numLocs > 0)
-        cuePoint = locs[0].start;
-    pos = cuePoint * srcRate;
+    pos = 0.0;
 }
 
 bool Deck::loopAtPlayhead (double now) const noexcept

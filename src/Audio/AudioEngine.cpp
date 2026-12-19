@@ -415,6 +415,23 @@ void AudioEngine::render (float* const* outputs, int numOutputs, int numSamples)
             pkc[c] = juce::jmax (std::abs (r.getStart()), std::abs (r.getEnd()));
         }
     if (numOutputs < 2 || outputs[1] == nullptr) pkc[1] = pkc[0];
+    // RMS (about 300 ms), for the meter's bright part
+    {
+        const float a = std::exp (-(float) numSamples / (0.3f * (float) juce::jmax (8000.0, sampleRate)));
+        for (int c = 0; c < 2; ++c)
+        {
+            const int src = (c == 1 && (numOutputs < 2 || outputs[1] == nullptr)) ? 0 : c;
+            float ms = 0.0f;
+            if (src < numOutputs && outputs[src] != nullptr)
+            {
+                for (int i = 0; i < numSamples; ++i) ms += outputs[src][i] * outputs[src][i];
+                ms /= (float) juce::jmax (1, numSamples);
+            }
+            meanSquare[c] = meanSquare[c] * a + ms * (1.0f - a);
+        }
+        masterRmsL = std::sqrt (meanSquare[0]);
+        masterRmsR = std::sqrt (meanSquare[1]);
+    }
     masterPeakL = juce::jmax (pkc[0], masterPeakL.load() * 0.9f);
     masterPeakR = juce::jmax (pkc[1], masterPeakR.load() * 0.9f);
     masterPeak = juce::jmax (masterPeakL.load(), masterPeakR.load());

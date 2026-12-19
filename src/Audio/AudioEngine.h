@@ -51,6 +51,8 @@ public:
     float getMasterPeak() const { return masterPeak.load(); }
     float getMasterPeakL() const { return masterPeakL.load(); }
     float getMasterPeakR() const { return masterPeakR.load(); }
+    float getMasterRmsL() const { return masterRmsL.load(); }
+    float getMasterRmsR() const { return masterRmsR.load(); }
 
     /** Recording: Centrifuge's mix (decks summed, before the master volume) or an input pair (firstInput >= 0). nullptr stops feeding it. */
     void setRecorder (MasterRecorder* r, int firstInput) { recordInput = firstInput; recorder = r; }
@@ -91,6 +93,8 @@ private:
     std::array<std::atomic<int>, maxDecks> deckOutputs;
     std::atomic<bool> sumToMaster { false };
     std::atomic<float> masterVolume { 1.0f }, masterPeak { 0.0f }, masterPeakL { 0.0f }, masterPeakR { 0.0f };
+    std::atomic<float> masterRmsL { 0.0f }, masterRmsR { 0.0f };
+    float meanSquare[2] { 0.0f, 0.0f };
     float masterNow = 1.0f;
     std::atomic<int> masterDeck { -1 };
 

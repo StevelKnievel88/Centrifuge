@@ -63,6 +63,136 @@ namespace
 }
 
 //==============================================================================
+const std::vector<ExportChoices::Element>& ExportChoices::elements()
+{
+    static const std::vector<Element> e {
+        { "hotcues", "Hot cues", true, { "keep", "to:memory", "skip" }, { "Keep as is", "Convert to memory cues", "Don't export" } },
+        { "hotloops", "Hot loops", true, { "keep", "to:hotcue", "to:memoryloop", "to:memory", "skip" },
+          { "Keep as is", "Convert to hot cues (start point)", "Convert to memory loops", "Convert to memory cues", "Don't export" } },
+        { "markers", "Markers (memory cues)", true, { "keep", "to:hotcue", "skip" }, { "Keep as is", "Convert to hot cues (free pads)", "Don't export" } },
+        { "loopmarkers", "Loop markers (memory loops)", true, { "keep", "to:memory", "to:hotloop", "skip" },
+          { "Keep as is", "Convert to memory cues", "Convert to hot loops (free pads)", "Don't export" } },
+        { "activeloops", "Active loops", false, { "to:memoryloop", "to:memory", "to:hotloop", "to:hotcue", "skip" },
+          { "Convert to memory loops", "Convert to memory cues", "Convert to hot loops (free pads)", "Convert to hot cues (free pads)", "Don't export" } },
+        { "cycleloops", "Cycle loops", false, { "to:memoryloop", "to:memory", "to:hotloop", "to:hotcue", "skip" },
+          { "Convert to memory loops", "Convert to memory cues", "Convert to hot loops (free pads)", "Convert to hot cues (free pads)", "Don't export" } },
+        { "skips", "Skips", false, { "skip", "to:memory", "to:memory2" },
+          { "Don't export", "Convert to a memory cue at the start", "Convert to memory cues at start and end" } },
+        { "stemmarkers", "Stem markers", false, { "skip", "to:memory" }, { "Don't export", "Convert to memory cues" } },
+        { "notes", "Notes", false, { "to:memory", "skip" }, { "Convert to memory cues (named with the note)", "Don't export" } },
+        { "grid", "Beat grid", true, { "keep", "skip" }, { "Keep as is", "Don't export" } },
+        { "key", "Key", true, { "keep", "skip" }, { "Keep as is", "Don't export" } },
+        { "trackcolour", "Track colours", true, { "keep", "skip" }, { "Keep (nearest rekordbox colour)", "Don't export" } },
+        { "rating", "Ratings", true, { "keep", "skip" }, { "Keep as is", "Don't export" } },
+        { "comments", "Comments", true, { "keep", "skip" }, { "Keep as is", "Don't export" } },
+        { "tags", "Tags", false, { "to:comment", "skip" }, { "Convert: added to the comments (#tag)", "Don't export" } } };
+    return e;
+}
+
+juce::String ExportChoices::get (const juce::String& id) const
+{
+    if (auto it = chosen.find (id); it != chosen.end()) return it->second;
+    for (auto& e : elements()) if (id == e.id) return e.options.front();
+    return "keep";
+}
+
+juce::var ExportChoices::toVar() const
+{
+    auto* o = new juce::DynamicObject();
+    for (auto& [k, v] : chosen) o->setProperty (k, v);
+    return juce::var (o);
+}
+
+ExportChoices ExportChoices::fromVar (const juce::var& v)
+{
+    ExportChoices c;
+    if (auto* o = v.getDynamicObject())
+        for (auto& p : o->getProperties()) c.chosen[p.name.toString()] = p.value.toString();
+    return c;
+}
+
+juce::File ExportChoices::file()
+{
+    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Centrifuge").getChildFile ("export-choices.json");
+}
+
+ExportChoices ExportChoices::load() { return fromVar (juce::JSON::parse (file())); }
+void ExportChoices::save() const { file().replaceWithText (juce::JSON::toString (toVar())); }
+
+TrackVersion versionForRekordbox (const TrackVersion& full, TrackInfo& info, const ExportChoices& ch, const juce::StringArray& tags)
+{
+    TrackVersion r;
+    r.beats = ch.get ("grid") == "skip" ? std::vector<Beat>() : full.beats;
+    r.phrases = full.phrases;
+
+    std::vector<CuePoint> hotWanted, memWanted;   // hot cues to place (fixed pads first, then free ones), memory cues
+    std::array<bool, 8> padTaken {};
+    auto asMemory = [&] (CuePoint c, bool loop) { c.type = CuePoint::Type::memory; c.hotIndex = -1; if (! loop) c.endSec = -1.0; c.loopMode = 0; memWanted.push_back (c); };
+    auto asHot = [&] (CuePoint c, bool loop) { c.type = CuePoint::Type::hot; c.hotIndex = -1; if (! loop) c.endSec = -1.0; c.loopMode = 0; hotWanted.push_back (c); };
+    auto route = [&] (const CuePoint& c, const juce::String& opt)
+    {
+        if (opt == "to:memory") asMemory (c, false);
+        else if (opt == "to:memoryloop") asMemory (c, true);
+        else if (opt == "to:hotcue") asHot (c, false);
+        else if (opt == "to:hotloop") asHot (c, true);
+    };
+
+    // hot cues and hot loops: kept on their own pads
+    for (size_t i = 0; i < 8; ++i)
+        if (const auto& h = full.hot[i])
+        {
+            const auto opt = ch.get (h->isLoop() ? "hotloops" : "hotcues");
+            if (opt == "keep") { auto c = *h; c.loopMode = 0; r.hot[i] = c; padTaken[i] = true; }
+            else route (*h, opt);
+        }
+    // markers and loop markers (ordinary, active, cycle)
+    for (auto& m : full.memory)
+    {
+        const auto id = ! m.isLoop() ? "markers" : m.loopMode == 1 ? "activeloops" : m.loopMode == 2 ? "cycleloops" : "loopmarkers";
+        const auto opt = ch.get (id);
+        if (opt == "keep") asMemory (m, m.isLoop());
+        else route (m, opt);
+    }
+    // Centrifuge's own: skips, stem markers, notes
+    {
+        const auto opt = ch.get ("skips");
+        for (auto& k : full.skips)
+        {
+            if (opt == "skip") break;
+            CuePoint c; c.startSec = k.first; c.comment = "Skip"; c.colour = juce::Colour (0xff38d9ff);
+            asMemory (c, false);
+            if (opt == "to:memory2") { c.startSec = k.second; c.comment = "Skip end"; asMemory (c, false); }
+        }
+    }
+    if (ch.get ("stemmarkers") == "to:memory")
+        for (auto& s : full.stemLocs) { CuePoint c; c.startSec = s.timeSec; c.comment = "Stems"; c.colour = juce::Colour (0xff7dffd6); asMemory (c, false); }
+    if (ch.get ("notes") == "to:memory")
+        for (auto& n : full.notes) { CuePoint c; c.startSec = n.timeSec; c.comment = n.text; c.colour = n.colour; asMemory (c, false); }
+
+    // hot cues into the free pads, in time order
+    std::sort (hotWanted.begin(), hotWanted.end(), [] (auto& a, auto& b) { return a.startSec < b.startSec; });
+    for (auto& c : hotWanted)
+        for (int p = 0; p < 8; ++p)
+            if (! padTaken[(size_t) p]) { c.hotIndex = p; r.hot[(size_t) p] = c; padTaken[(size_t) p] = true; break; }
+    std::sort (memWanted.begin(), memWanted.end(), [] (auto& a, auto& b) { return a.startSec < b.startSec; });
+    r.memory = memWanted;
+
+    // the track
+    if (ch.get ("key") == "skip") info.key = {};
+    if (ch.get ("trackcolour") == "skip") info.colour = {};
+    if (ch.get ("rating") == "skip") info.rating = 0;
+    if (ch.get ("comments") == "skip") info.comment = {};
+    if (ch.get ("tags") == "to:comment" && ! tags.isEmpty())
+    {
+        juce::StringArray hashes;
+        for (auto& t : tags) hashes.add ("#" + t.fromLastOccurrenceOf ("/", false, false).removeCharacters (" "));
+        info.comment = (info.comment.isNotEmpty() ? info.comment + " " : juce::String()) + hashes.joinIntoString (" ");
+    }
+    // colours snapped to rekordbox's, memory cues within rekordbox's limit
+    return r.limitedForRekordbox();
+}
+
+//==============================================================================
 bool writeRekordboxXml (const juce::File& file, const std::vector<ExportItem>& items, const ExportList& playlists,
                         juce::String& error)
 {
@@ -194,45 +324,98 @@ bool exportToUsb (const juce::File& root, const std::vector<ExportItem>& items, 
     std::map<juce::String, int> xzSkipped;   // reason -> count
     const auto today = juce::Time::getCurrentTime().formatted ("%Y-%m-%d");
 
+    // Stage 1, in parallel (every core; the slow parts are copying to the stick and, for tracks rekordbox never
+    // analysed, decoding the audio for the waveform): audio onto the stick and each track's analysis file.
+    struct Prepared { bool ok = false, copied = false; juce::String usbPath, anlzRel; juce::File dest; };
+    std::vector<Prepared> prep (items.size());
+    {
+        std::atomic<int> next { 0 }, finished { 0 };
+        std::atomic<bool> cancelled { false }, failedAny { false };
+        juce::CriticalSection errLock;
+        juce::String firstError;
+        const int workers = juce::jlimit (2, 6, juce::SystemStats::getNumCpus());   // (each decode can hold a whole track in memory)
+        juce::ThreadPool pool (workers);
+        for (int w = 0; w < workers; ++w)
+            pool.addJob ([&]
+            {
+                for (;;)
+                {
+                    const int i = next++;
+                    if (i >= (int) items.size() || cancelled.load() || failedAny.load()) return;
+                    const auto& it = items[(size_t) i];
+                    const auto& t = it.info;
+                    auto& pr = prep[(size_t) i];
+                    if (! t.file.existsAsFile()) { ++finished; continue; }
+
+                    // Audio: /Contents/Artist/Album/file (left alone when it's already there, the same size)
+                    const auto artistDir = safeName (t.artist, "UnknownArtist");
+                    const auto albumDir = safeName (t.album, "UnknownAlbum");
+                    pr.dest = root.getChildFile ("Contents").getChildFile (artistDir).getChildFile (albumDir).getChildFile (t.file.getFileName());
+                    pr.dest.getParentDirectory().createDirectory();
+                    if (! pr.dest.existsAsFile() || pr.dest.getSize() != t.file.getSize())
+                    {
+                        if (! t.file.copyFileTo (pr.dest))
+                        {
+                            const juce::ScopedLock sl (errLock);
+                            if (firstError.isEmpty()) firstError = "Couldn't copy " + t.file.getFullPathName();
+                            failedAny = true;
+                            return;
+                        }
+                        pr.copied = true;
+                    }
+                    pr.usbPath = "/Contents/" + artistDir + "/" + albumDir + "/" + t.file.getFileName();
+
+                    // Analysis files: /PIONEER/USBANLZ/Pxxx/xxxxxxxx/ANLZ0000.DAT
+                    const auto h = (juce::uint32) pr.usbPath.hashCode64();
+                    pr.anlzRel = "/PIONEER/USBANLZ/P" + juce::String::toHexString ((juce::int64) (h & 0xfff)).paddedLeft ('0', 3).toUpperCase()
+                               + "/" + juce::String::toHexString ((juce::int64) ((h >> 4) | 0x10000000u)).paddedLeft ('0', 8).toUpperCase() + "/ANLZ0000.DAT";
+                    AnlzWriter::Input in;
+                    in.version = it.version;
+                    in.usbPath = pr.usbPath;
+                    in.originalDat = t.anlzBase.existsAsFile() ? t.anlzBase : juce::File();
+                    if (in.originalDat == juce::File())
+                    {
+                        juce::String loadError;
+                        if (auto audio = loader.load (t.file, loadError, nullptr))
+                            in.generatedWave = WaveformData::fromAudio (*audio);
+                    }
+                    juce::String anlzError;
+                    if (! AnlzWriter::write (root.getChildFile (pr.anlzRel.substring (1)), in, anlzError))
+                    {
+                        const juce::ScopedLock sl (errLock);
+                        if (firstError.isEmpty()) firstError = anlzError;
+                        failedAny = true;
+                        return;
+                    }
+                    pr.ok = true;
+                    ++finished;
+                }
+            });
+        while (pool.getNumJobs() > 0)
+        {
+            juce::Thread::sleep (60);
+            const int f = finished.load();
+            const int at = juce::jlimit (0, (int) items.size() - 1, f);
+            if (progress.report && ! progress.report ((float) f / (float) juce::jmax<size_t> (1, items.size()) * (xz != nullptr ? 0.5f : 0.95f),
+                                                      "Copying + analysis files: " + juce::String (f) + " / " + juce::String ((int) items.size())
+                                                      + "   " + items[(size_t) at].info.displayArtistTitle()))
+                cancelled = true;
+        }
+        if (cancelled.load()) { error = "Export cancelled"; return false; }
+        if (failedAny.load()) { error = firstError; return false; }
+    }
+
+    // Stage 2: the database entries (and the XZ stems), in order
     for (size_t i = 0; i < items.size(); ++i)
     {
         const auto& it = items[i];
         const auto& t = it.info;
-        if (progress.report && ! progress.report ((float) i / (float) juce::jmax<size_t> (1, items.size()), t.displayArtistTitle()))
-        {
-            error = "Export cancelled";
-            return false;
-        }
-        if (! t.file.existsAsFile()) { ++skipped; continue; }
-
-        // Audio: /Contents/Artist/Album/file
-        const auto artistDir = safeName (t.artist, "UnknownArtist");
-        const auto albumDir = safeName (t.album, "UnknownAlbum");
-        auto dest = root.getChildFile ("Contents").getChildFile (artistDir).getChildFile (albumDir).getChildFile (t.file.getFileName());
-        dest.getParentDirectory().createDirectory();
-        if (! dest.existsAsFile() || dest.getSize() != t.file.getSize())
-        {
-            if (! t.file.copyFileTo (dest)) { error = "Couldn't copy " + t.file.getFullPathName(); return false; }
-            ++copied;
-        }
-        const auto usbPath = "/Contents/" + artistDir + "/" + albumDir + "/" + t.file.getFileName();
-
-        // Analysis files: /PIONEER/USBANLZ/Pxxx/xxxxxxxx/ANLZ0000.DAT
-        const auto h = (juce::uint32) usbPath.hashCode64();
-        const auto anlzRel = "/PIONEER/USBANLZ/P" + juce::String::toHexString ((juce::int64) (h & 0xfff)).paddedLeft ('0', 3).toUpperCase()
-                           + "/" + juce::String::toHexString ((juce::int64) ((h >> 4) | 0x10000000u)).paddedLeft ('0', 8).toUpperCase() + "/ANLZ0000.DAT";
-        AnlzWriter::Input in;
-        in.version = it.version;
-        in.usbPath = usbPath;
-        in.originalDat = t.anlzBase.existsAsFile() ? t.anlzBase : juce::File();
-        if (in.originalDat == juce::File())
-        {
-            juce::String loadError;
-            if (auto audio = loader.load (t.file, loadError, nullptr))
-                in.generatedWave = WaveformData::fromAudio (*audio);
-        }
-        juce::String anlzError;
-        if (! AnlzWriter::write (root.getChildFile (anlzRel.substring (1)), in, anlzError)) { error = anlzError; return false; }
+        const auto& pr = prep[i];
+        if (! pr.ok) { ++skipped; continue; }
+        if (pr.copied) ++copied;
+        const auto& usbPath = pr.usbPath;
+        const auto& anlzRel = pr.anlzRel;
+        const auto& dest = pr.dest;
 
         PdbWriter::Track p;
         p.id = (juce::uint32) i + 1;
@@ -263,7 +446,7 @@ bool exportToUsb (const juce::File& root, const std::vector<ExportItem>& items, 
         // Stems for the XDJ-XZ (Centrifuge loader). Hashed from the copy on the stick, so it must stay unchanged.
         if (xz != nullptr && xz->loadStems)
         {
-            if (progress.report && ! progress.report ((float) i / (float) juce::jmax<size_t> (1, items.size()), "XZ stems: " + t.displayArtistTitle()))
+            if (progress.report && ! progress.report (0.5f + 0.5f * (float) i / (float) juce::jmax<size_t> (1, items.size()), "XZ stems: " + t.displayArtistTitle()))
             {
                 error = "Export cancelled";
                 return false;

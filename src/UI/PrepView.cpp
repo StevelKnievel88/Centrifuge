@@ -1,3 +1,4 @@
+#include "../Control/KeyBindings.h"
 #include "GridMoreMenu.h"
 #include "PrepView.h"
 #include "ButtonStyles.h"
@@ -66,7 +67,7 @@ void PrepView::resized()
     // then the beat grid editor
     rowGrid = r.removeFromBottom (26);
     r.removeFromBottom (6);
-    rowControls = r.removeFromBottom (30);
+    rowControls = r.removeFromBottom (32);   // as tall as the PLAY decks' transport row
     r.removeFromBottom (6);
     rowJump = r.removeFromBottom (26);
     r.removeFromBottom (6);
@@ -316,7 +317,8 @@ void PrepView::paint (juce::Graphics& g)
     // --- Jump row: beat jumps | loop | previous / next marker of any kind | each marking button between its own prev / next ----
     auto triButton = [this, &g] (juce::Rectangle<float> b, bool left, juce::Colour c, const juce::String& id)
     {
-        // shaped like the beat jump buttons: an outlined triangle (the shape gives the direction)
+        // shaped like the beat jump buttons: an outlined triangle (the shape gives the direction); right-click: its colours
+        if (id.isNotEmpty()) { c = arrowColour (id, c); chipsDrawn.push_back ({ b, {}, c }); }
         auto t = b.reduced (2.0f, 1.0f);
         juce::Path tri;
         if (left) tri.addTriangle (t.getRight(), t.getY(), t.getRight(), t.getBottom(), t.getX(), t.getCentreY());
@@ -434,10 +436,11 @@ void PrepView::paint (juce::Graphics& g)
                 g.setColour (lit ? c : psyched::Colours::chipInk);
                 g.fillPath (pth);
             };
-            icon (vfit (r.removeFromLeft (28.0f)), -1, true, false, Theme::text, "track.prev"); r.removeFromLeft (2.0f);
-            icon (vfit (r.removeFromLeft (28.0f)), 1, true, false, Theme::text, "track.next"); r.removeFromLeft (6.0f);
-            icon (vfit (r.removeFromLeft (28.0f)), -1, false, st.searchDir.load() < 0, Theme::sync, "search.back"); r.removeFromLeft (2.0f);
-            icon (vfit (r.removeFromLeft (28.0f)), 1, false, st.searchDir.load() > 0, Theme::sync, "search.fwd");
+            // as tall as CUE and PLAY
+            icon (r.removeFromLeft (30.0f).reduced (0.0f, 2.0f), -1, true, false, Theme::text, "track.prev"); r.removeFromLeft (2.0f);
+            icon (r.removeFromLeft (30.0f).reduced (0.0f, 2.0f), 1, true, false, Theme::text, "track.next"); r.removeFromLeft (6.0f);
+            icon (r.removeFromLeft (30.0f).reduced (0.0f, 2.0f), -1, false, st.searchDir.load() < 0, Theme::sync, "search.back"); r.removeFromLeft (2.0f);
+            icon (r.removeFromLeft (30.0f).reduced (0.0f, 2.0f), 1, false, st.searchDir.load() > 0, Theme::sync, "search.fwd");
         }
 
         // right end: the notes box, zoom, KEYS
@@ -514,6 +517,8 @@ void PrepView::paint (juce::Graphics& g)
         // shift: arrows like the jump buttons, a double arrow 10 ms, a single one 1 ms, "GRID SHIFT" between
         auto shiftBtn = [&] (juce::Rectangle<float> b, bool left, bool big, const juce::String& id)
         {
+            const auto sc = arrowColour (id, Theme::warn);
+            chipsDrawn.push_back ({ b, {}, sc });
             auto t = b.reduced (2.0f, 2.0f);
             juce::Path p;
             const int n = big ? 2 : 1;
@@ -524,9 +529,9 @@ void PrepView::paint (juce::Graphics& g)
                 if (left) p.addTriangle (s.getRight(), s.getY(), s.getRight(), s.getBottom(), s.getX(), s.getCentreY());
                 else      p.addTriangle (s.getX(), s.getY(), s.getX(), s.getBottom(), s.getRight(), s.getCentreY());
             }
-            g.setColour (Theme::warn.withAlpha (heldAction == id ? 0.7f : 0.28f));
+            g.setColour (sc.withAlpha (heldAction == id ? 0.7f : 0.28f));
             g.fillPath (p);
-            g.setColour (Theme::warn);
+            g.setColour (sc);
             g.strokePath (p, juce::PathStrokeType (1.2f));
             regions.push_back ({ b, id, 0 });
         };
@@ -812,7 +817,13 @@ void PrepView::paintList (juce::Graphics& g, juce::Rectangle<float> r)
             g.fillRect (row.getX(), row.getY(), 2.0f, row.getHeight());
         }
         const auto key = juce::String (e.kind) + ":" + juce::String (e.index);
-        if (dragHot >= 0 && dragHotTarget == e.index && listTab == 1)
+        if (dragHot >= 0 && dragHotBetween && listTab == 1 && (dragHotTarget == e.index || (dragHotTarget == 8 && e.index == 7)))
+        {
+            // slotting in between: a line at the gap
+            g.setColour (Theme::good);
+            g.fillRect (row.withHeight (2.0f).withY (dragHotTarget == 8 ? row.getBottom() - 1.0f : row.getY() - 1.0f));
+        }
+        if (dragHot >= 0 && ! dragHotBetween && dragHotTarget == e.index && listTab == 1)
         {
             g.setColour (Theme::good.withAlpha (0.25f));
             g.fillRect (row);
@@ -1339,7 +1350,13 @@ void PrepView::mouseDown (const juce::MouseEvent& e)
     {
         // right-click a button: its own colours
         for (auto& c : chipsDrawn)
-            if (c.r == r->r) { ButtonStyleEditor::show (localAreaToGlobal (r->r.toNearestInt()), r->action, c.text, c.colour); return; }
+            if (c.r == r->r)
+            {
+                auto name = c.text;
+                if (name.isEmpty()) if (auto* a = KeyBindings::findKeyAction ("prep." + r->action)) name = a->label;
+                ButtonStyleEditor::show (localAreaToGlobal (r->r.toNearestInt()), r->action, name.isNotEmpty() ? name : r->action, c.colour);
+                return;
+            }
     }
     if (r->kind == 3 && e.mods.isPopupMenu())
     {
@@ -1360,10 +1377,18 @@ void PrepView::mouseDrag (const juce::MouseEvent& e)
 {
     if (dragHot >= 0)
     {
-        // the slot under the mouse
-        const int row = listScroll + (int) std::floor ((e.position.y - listRowsTop) / listRowH);
-        const int t = row >= 0 && row < (int) shownEntries.size() && listArea.contains (e.getPosition()) ? shownEntries[(size_t) row].index : -1;
-        if (t != dragHotTarget) { dragHotTarget = t; repaint (listArea); }
+        // the slot under the mouse (its middle: swap with it) or the gap between two (its edges: slot in there)
+        const float rowF = (e.position.y - listRowsTop) / listRowH;
+        const int row = listScroll + (int) std::floor (rowF);
+        const float frac = rowF - std::floor (rowF);
+        int t = row >= 0 && row < (int) shownEntries.size() && listArea.contains (e.getPosition()) ? shownEntries[(size_t) row].index : -1;
+        bool between = false;
+        if (t >= 0 && (frac < 0.28f || frac > 0.72f))
+        {
+            between = true;
+            t = frac < 0.28f ? t : t + 1;   // the gap before this slot / after it
+        }
+        if (t != dragHotTarget || between != dragHotBetween) { dragHotTarget = t; dragHotBetween = between; repaint (listArea); }
         return;
     }
     if (dragPhrase >= 0)
@@ -1427,8 +1452,10 @@ void PrepView::mouseUp (const juce::MouseEvent& e)
     if (dragHot >= 0)
     {
         const int from = dragHot, to = dragHotTarget;
+        const bool between = dragHotBetween;
         dragHot = dragHotTarget = -1;
-        if (to >= 0 && to != from) editor.moveHotCue (deckIndex, from, to);
+        if (between && to >= 0 && to != from && to != from + 1) editor.insertHotCue (deckIndex, from, to);
+        else if (! between && to >= 0 && to != from) editor.moveHotCue (deckIndex, from, to);
         repaint (listArea);
         return;
     }
@@ -2736,13 +2763,13 @@ void PrepView::paintStems (juce::Graphics& g, juce::Rectangle<float> r)
     const auto& st = deck().state();
     const bool ready = st.stemsReady.load();
     auto reso = r.removeFromLeft (juce::jmin (34.0f, r.getHeight())).reduced (1.0f);
-    paintResonanceKnob (g, reso, st.stemResonance.load(), styledColour ("stemreso", Theme::sync));
+    paintResonanceKnob (g, reso, st.stemResonance.load(), st.stemMode[0].load() == 1 ? styledColour ("stemreso", Theme::sync) : Theme::textFaint);   // grey on VOLUME
     regions.push_back ({ reso, "stemreso", 13 });
     r.removeFromLeft (6.0f);
     const float sw = (r.getWidth() - 3 * 5.0f) / 4.0f;
     for (int s = 0; s < 4; ++s)
     {
-        auto b = juce::Rectangle<float> (r.getX() + (float) s * (sw + 5.0f), r.getY(), sw, r.getHeight());
+        auto b = juce::Rectangle<float> (r.getX() + (float) s * (sw + 5.0f), r.getY() + 1.0f, sw, r.getHeight() - 2.0f);   // (as the PLAY decks')
         juce::Rectangle<float> bar, filterBar;
         paintStemControl (g, b, s, st.stemGain[(size_t) s].load(), st.stemFilter[(size_t) s].load(), ready, bar, filterBar);
         regions.push_back ({ bar, "stem." + juce::String (s), 12 });

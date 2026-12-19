@@ -1,3 +1,5 @@
+#include "SettingsBackup.h"
+#include "LibraryBackup.h"
 #include "BinaryData.h"
 #include "MainComponent.h"
 #include "../Control/KeyBindings.h"
@@ -199,6 +201,94 @@ MainComponent::MainComponent()
     browser.onWriteTags = [this] (const std::vector<TrackInfo>& tracks) { writeTags (tracks); };
     DeckPanel::overviewHeightPref = settings.playOverviewH;
     prepView.setOverviewHeight (settings.prepOverviewH);
+    // Settings > BACKUP AND RESET, GOOGLE DRIVE BACKUP
+    SettingsView::hooks.exportSettings = [this] (int what)
+    {
+        const char* names[] = { "", "Centrifuge settings", "Centrifuge palettes phrases keys", "Centrifuge settings and palettes" };
+        const auto suggested = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+                                   .getChildFile (juce::String (names[juce::jlimit (1, 3, what)]) + " " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d") + ".cfsettings");
+        fileChooser = std::make_unique<juce::FileChooser> ("Save", suggested, "*.cfsettings");
+        fileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+                                  [this, what] (const juce::FileChooser& fc)
+        {
+            auto f = fc.getResult();
+            if (f == juce::File()) return;
+            if (! f.hasFileExtension ("cfsettings")) f = f.withFileExtension ("cfsettings");
+            settings.save();
+            juce::String err;
+            if (SettingsBackup::exportTo (f, (SettingsBackup::What) juce::jlimit (1, 3, what), err)) flash ("Saved " + f.getFileName());
+            else flash (err);
+        });
+    };
+    SettingsView::hooks.importSettings = [this]
+    {
+        fileChooser = std::make_unique<juce::FileChooser> ("Choose a settings file", juce::File::getSpecialLocation (juce::File::userDocumentsDirectory), "*.cfsettings;*.json");
+        fileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
+        {
+            const auto f = fc.getResult();
+            if (f == juce::File()) return;
+            juce::String err;
+            if (! LibraryBackup::stageSettingsImport (f, err)) { flash (err); return; }
+            auto* w = new juce::AlertWindow ("Import settings", "Centrifuge restarts to load them (the library isn't touched).", juce::MessageBoxIconType::NoIcon);
+            w->addButton ("RESTART NOW", 1);
+            w->addButton ("LATER", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+            w->enterModalState (true, juce::ModalCallbackFunction::create ([] (int r) { if (r == 1) LibraryBackup::restartSoon(); }), true);
+        });
+    };
+    SettingsView::hooks.resetAll = [this]
+    {
+        SettingsBackup::resetSettings (settings);
+        settings.save();
+        applySettings();
+        settingsView.rebuild();
+        resized();
+        flash ("All settings back to how they come");
+    };
+    SettingsView::hooks.factoryReset = [] (bool removeUserData)
+    {
+        LibraryBackup::stageFactoryReset (removeUserData);
+        LibraryBackup::restartSoon();
+    };
+    SettingsView::hooks.driveSignIn = [this]
+    {
+        juce::Component::SafePointer<MainComponent> safe (this);
+        drive.signIn (settings.driveClientId, settings.driveClientSecret, [safe] (DriveBackup::SignInResult r)
+        {
+            if (safe == nullptr) return;
+            if (r.ok)
+            {
+                safe->settings.driveRefreshToken = r.refreshToken;
+                safe->settings.driveAccount = r.account;
+                safe->settings.save();
+                safe->driveError = {};
+                safe->flash ("Signed in to Google Drive" + (r.account.isNotEmpty() ? " as " + r.account : juce::String()));
+            }
+            else
+            {
+                safe->driveError = r.error;
+                safe->flash ("Google sign-in: " + r.error);
+            }
+        });
+    };
+    SettingsView::hooks.driveSignOut = [this]
+    {
+        settings.driveRefreshToken = {};
+        settings.driveAccount = {};
+        settings.save();
+        flash ("Signed out of Google Drive");
+    };
+    SettingsView::hooks.driveBackupNow = [this] { runDriveBackup (true); };
+    SettingsView::hooks.driveStatus = [this]
+    {
+        if (drive.isBusy()) return drive.getActivity().isNotEmpty() ? drive.getActivity() : juce::String ("Working...");
+        juce::String s = settings.driveRefreshToken.isEmpty() ? juce::String ("Not signed in")
+                       : "Signed in" + (settings.driveAccount.isNotEmpty() ? " as " + settings.driveAccount : juce::String());
+        if (settings.driveLastBackup.isNotEmpty())
+            s << "   -   last backup " << juce::Time::fromISO8601 (settings.driveLastBackup).toString (true, true, false);
+        if (driveError.isNotEmpty()) s << "   -   " << driveError;
+        return s;
+    };
+
     prepView.onTrackSkip = [this] (int dir)
     {
         auto& dk = engine.deck (AudioEngine::prepDeck);
@@ -209,7 +299,7 @@ MainComponent::MainComponent()
     for (auto* dp : { &deck1, &deck2 })
         dp->onOverviewHeightChanged = [this] (float h, bool finished)
         {
-            deck1.resized(); deck2.resized();
+            resized();
             if (finished) { settings.playOverviewH = h; settings.save(); }
         };
     browser.referenceKey = [this]
@@ -781,6 +871,23 @@ void MainComponent::showPage (int p)
 
 void MainComponent::timerCallback()
 {
+    // Google Drive: back up when it's due (looked at once a minute)
+    if (juce::Time::getMillisecondCounter() - lastDriveCheck > 60000u)
+    {
+        lastDriveCheck = juce::Time::getMillisecondCounter();
+        if (settings.driveAuto && settings.driveRefreshToken.isNotEmpty() && ! drive.isBusy())
+        {
+            const auto last = juce::Time::fromISO8601 (settings.driveLastBackup);
+            const bool due = settings.driveLastBackup.isEmpty()
+                          || (juce::Time::getCurrentTime() - last).inHours() >= (double) juce::jmax (1, settings.driveEveryHours);
+            // (a failed attempt waits an hour before trying again)
+            if (due && (driveError.isEmpty() || juce::Time::getMillisecondCounter() - lastDriveTry > 3600000u))
+            {
+                lastDriveTry = juce::Time::getMillisecondCounter();
+                runDriveBackup (false);
+            }
+        }
+    }
     engine.getReleasePool().collect();
     editor.poll();
     countPlays();
@@ -866,8 +973,11 @@ void MainComponent::timerCallback()
         }
         if (recorder.isRecording()) recButton.repaint();   // the flashing dot
     }
-    if (std::abs (engine.getMasterPeakL() - shownPeak) > 0.01f || std::abs (engine.getMasterPeakR() - shownPeakR) > 0.01f)
+    if (std::abs (engine.getMasterPeakL() - shownPeak) > 0.01f || std::abs (engine.getMasterPeakR() - shownPeakR) > 0.01f
+        || std::abs (engine.getMasterRmsL() - shownRms[0]) > 0.01f || std::abs (engine.getMasterRmsR() - shownRms[1]) > 0.01f)
     {
+        shownRms[0] = engine.getMasterRmsL();
+        shownRms[1] = engine.getMasterRmsR();
         shownPeak = engine.getMasterPeakL();
         shownPeakR = engine.getMasterPeakR();
         repaint (masterArea);
@@ -946,18 +1056,23 @@ void MainComponent::paint (juce::Graphics& g)
             auto bar = meters.withHeight (bh).translated (0.0f, ch * (bh + 1.0f));
             g.setColour (psyched::Colours::edge2);
             g.fillRect (bar);
-            // like a hardware meter: green, orange towards the top, red only at the very end (by position, not level)
-            const float pk = juce::jlimit (0.0f, 1.0f, pks[ch]);
-            const float lit = bar.getWidth() * std::sqrt (pk);
+            // like Ableton's: two tones - the darker part reaches the quick peaks, the brighter part the average (RMS).
+            // Green, orange towards the top, red only at the very end (by position, not level).
             const float zones[3][2] = { { 0.0f, 0.78f }, { 0.78f, 0.93f }, { 0.93f, 1.0f } };
             const juce::Colour cols[3] = { Theme::good, Theme::warn, Theme::bad };
-            for (int z = 0; z < 3; ++z)
+            auto fillTo = [&] (float level, float brightness)
             {
-                const float a = bar.getWidth() * zones[z][0], b = juce::jmin (lit, bar.getWidth() * zones[z][1]);
-                if (b <= a) break;
-                g.setColour (cols[z]);
-                g.fillRect (bar.withX (bar.getX() + a).withWidth (b - a));
-            }
+                const float lit = bar.getWidth() * std::sqrt (juce::jlimit (0.0f, 1.0f, level));
+                for (int z = 0; z < 3; ++z)
+                {
+                    const float a = bar.getWidth() * zones[z][0], b = juce::jmin (lit, bar.getWidth() * zones[z][1]);
+                    if (b <= a) break;
+                    g.setColour (cols[z].withMultipliedBrightness (brightness));
+                    g.fillRect (bar.withX (bar.getX() + a).withWidth (b - a));
+                }
+            };
+            fillTo (pks[ch], 0.5f);          // peaks
+            fillTo (shownRms[ch], 1.0f);     // average
         }
     }
     auto pill = [&] (const juce::String& text, juce::Colour dot, float w)
@@ -1058,7 +1173,9 @@ void MainComponent::resized()
         dividerDecks = dividerBrowser = {};
         if (page == 0)
         {
-            const int deckH = juce::jlimit (150, juce::jmax (150, r.getHeight() / 2), settings.deckPanelHeight) + (int) DeckPanel::gridStripH + 1;
+            const int deckH = DeckPanel::overviewHeightPref > 0.0f
+                               ? juce::jlimit (150, juce::jmax (150, r.getHeight() - 120), DeckPanel::heightFor (DeckPanel::overviewHeightPref))   // a dragged overview: the decks grow, the waveforms give way
+                               : juce::jlimit (150, juce::jmax (150, r.getHeight() / 2), settings.deckPanelHeight) + (int) DeckPanel::gridStripH + 1;
             auto decks = r.removeFromTop (deckH);
             deck1.setBounds (decks.removeFromLeft (decks.getWidth() / 2).withTrimmedRight (1));
             deck2.setBounds (decks);
@@ -1072,7 +1189,9 @@ void MainComponent::resized()
     {
         // The decks keep a fixed height
         // (plus the overview's bar grid strip)
-        const int deckH = juce::jlimit (150, juce::jmax (150, r.getHeight() / 2), settings.deckPanelHeight) + (int) DeckPanel::gridStripH + 1;
+        const int deckH = DeckPanel::overviewHeightPref > 0.0f
+                               ? juce::jlimit (150, juce::jmax (150, r.getHeight() - 120), DeckPanel::heightFor (DeckPanel::overviewHeightPref))   // a dragged overview: the decks grow, the waveforms give way
+                               : juce::jlimit (150, juce::jmax (150, r.getHeight() / 2), settings.deckPanelHeight) + (int) DeckPanel::gridStripH + 1;
         auto decks = r.removeFromTop (deckH);
         deck1.setBounds (decks.removeFromLeft (decks.getWidth() / 2).withTrimmedRight (1));
         deck2.setBounds (decks);
@@ -1296,10 +1415,13 @@ void MainComponent::showImportMenu (juce::Component& anchor)
     m.addSectionHeader (Features::rekordboxCopy ? "Add music that isn't in rekordbox (Centrifuge analyses it)" : "Add music (Centrifuge analyses it)");
     m.addItem (2000, "Add a folder...  (becomes a playlist, sub-folders too)");
     m.addItem (2001, "Add audio files...");
+    m.addSectionHeader ("Centrifuge's own");
+    m.addItem (3000, "Import a Centrifuge library (.centrifuge) - replaces this one...");
 
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&anchor),
                      [this, sources, cur, selected] (int r)
     {
+        if (r == 3000) { importCentrifugeLibrary(); return; }
         if (r >= 1 && r <= (int) sources.size()) runImport (sources[(size_t) r - 1], {});
         else if (r == 1000 && cur != nullptr) runImport (cur, selected);
         else if (r == 2000 || r == 2001) chooseMusic (r == 2000);
@@ -1410,9 +1532,76 @@ void MainComponent::showExportMenu (juce::Component& anchor)
     juce::PopupMenu m;
     m.addItem (1, "Export to a USB stick (rekordbox-compatible)...");
     m.addItem (2, "Export a rekordbox XML file (to import into rekordbox)...");
+    m.addSeparator();
+    m.addItem (3, "Export the Centrifuge library (.centrifuge - everything as it is, to import into Centrifuge)...");
+    m.addItem (4, "Export the Centrifuge library with all settings and palettes...");
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&anchor), [this] (int r)
     {
         if (r == 1 || r == 2) exportView.open (r == 1);
+        if (r == 3 || r == 4) exportCentrifugeLibrary (r == 4);
+    });
+}
+
+void MainComponent::exportCentrifugeLibrary (bool withSettings)
+{
+    const auto suggested = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+                               .getChildFile ("Centrifuge library " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d") + ".centrifuge");
+    fileChooser = std::make_unique<juce::FileChooser> ("Save the Centrifuge library", suggested, "*.centrifuge");
+    fileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+                              [this, withSettings] (const juce::FileChooser& fc)
+    {
+        auto f = fc.getResult();
+        if (f == juce::File()) return;
+        if (! f.hasFileExtension ("centrifuge")) f = f.withFileExtension ("centrifuge");
+        juce::String err;
+        if (LibraryBackup::makeZip (f, centrifugeLibrary, withSettings, err)) flash ("Library exported: " + f.getFileName());
+        else flash ("Export failed: " + err);
+    });
+}
+
+void MainComponent::importCentrifugeLibrary()
+{
+    fileChooser = std::make_unique<juce::FileChooser> ("Choose a Centrifuge library file", juce::File::getSpecialLocation (juce::File::userDocumentsDirectory), "*.centrifuge;*.zip");
+    fileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
+    {
+        const auto f = fc.getResult();
+        if (f == juce::File()) return;
+        auto* w = new juce::AlertWindow ("Replace the library?",
+                                         "The library in " + f.getFileName() + " replaces the one here (tracks, cues, grids, playlists, tags). "
+                                         "The current database is kept as library.db.before-restore. Centrifuge restarts to load it.",
+                                         juce::MessageBoxIconType::WarningIcon);
+        w->addButton ("REPLACE AND RESTART", 1);
+        w->addButton ("CANCEL", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([this, f] (int r)
+        {
+            if (r != 1) return;
+            juce::String err;
+            bool hasSettings = false;
+            if (! LibraryBackup::stageRestore (f, err, hasSettings)) { flash (err); return; }
+            LibraryBackup::restartSoon();
+        }), true);
+    });
+}
+
+void MainComponent::runDriveBackup (bool manual)
+{
+    if (settings.driveRefreshToken.isEmpty()) { if (manual) flash ("Sign in to Google Drive first (Settings > GOOGLE DRIVE BACKUP)"); return; }
+    if (drive.isBusy()) { if (manual) flash ("A Drive backup is already running"); return; }
+    auto zip = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                   .getChildFile ("Centrifuge backup " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H%M") + ".centrifuge");
+    juce::String err;
+    if (! LibraryBackup::makeZip (zip, centrifugeLibrary, true, err)) { driveError = err; if (manual) flash ("Backup failed: " + err); return; }
+    driveError = {};
+    juce::Component::SafePointer<MainComponent> safe (this);
+    drive.upload (settings.driveClientId, settings.driveClientSecret, settings.driveRefreshToken, settings.driveFolderId, zip,
+                  settings.driveKeep, true, [safe, manual] (DriveBackup::UploadResult r)
+    {
+        if (safe == nullptr) return;
+        safe->settings.driveFolderId = r.folderId;
+        if (r.ok) safe->settings.driveLastBackup = juce::Time::getCurrentTime().toISO8601 (true);
+        safe->driveError = r.ok ? juce::String() : r.error;
+        safe->settings.save();
+        if (manual || ! r.ok) safe->flash (r.ok ? "Backed up to Google Drive: " + r.fileName : "Drive backup failed: " + r.error);
     });
 }
 
@@ -2255,6 +2444,7 @@ bool MainComponent::keyStateChanged (bool)
         if (! juce::KeyPress::isKeyCurrentlyDown (it->first))
         {
             performKeyAction (it->second, false);
+            keyRepeatSeen.erase (it->first);   // let go: the next press is a new one, however soon
             it = heldKeys.erase (it);
         }
         else ++it;
@@ -2284,6 +2474,22 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
     }
 
     // keyboard shortcuts (Settings > KEYBOARD SHORTCUTS)
+    // A held key repeats. While it keeps repeating it is the same press, even if its modifiers drop out part way
+    // (a macro pad holding Ctrl+Z can let go of Ctrl first: the repeats then arrive as plain Z, which may be bound
+    // to something else, like play). So a key seen in the last 400 ms is still the first press.
+    {
+        const auto nowMs = juce::Time::getMillisecondCounter();
+        auto it = keyRepeatSeen.find (k.getKeyCode());
+        const bool repeating = it != keyRepeatSeen.end() && nowMs - it->second < 400;
+        keyRepeatSeen[k.getKeyCode()] = nowMs;
+        if (repeating && ! keyMapLearning.load())
+        {
+            auto a = page == 4 && ! browserExpanded ? KeyBindings::get().actionFor ("PREP:" + KeyBindings::keyId (k)) : juce::String();
+            if (a.isEmpty()) a = KeyBindings::get().actionFor (KeyBindings::keyId (k));
+            if (a.isNotEmpty() || heldKeys.count (k.getKeyCode()) > 0) return true;
+        }
+    }
+
     if (const auto key = KeyBindings::keyId (k); key.isNotEmpty() && ! KeyBindings::reserved (key))
     {
         // on PREP, its own keys first (keys it doesn't use still reach the decks)

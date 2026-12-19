@@ -145,18 +145,34 @@ inline void paintMarkerNavIcon (juce::Graphics& g, juce::Rectangle<float> b, int
 /** A loop marker's end: a 1-pixel line from its marker (x0) to a much smaller triangle at the loop's end (x1),
     pointing down from the top (markers) or up from the bottom (hot loops). */
 inline void fillOutlined (juce::Graphics& g, const juce::Path& p, juce::Colour c);
-inline void paintLoopEnd (juce::Graphics& g, float x0, float x1, float y, float tri, juce::Colour c, bool fromTop)
+inline void paintLoopEnd (juce::Graphics& g, float x0, float x1, float y, float barTo, juce::Colour c)
 {
+    // a 1-pixel line from the marker's point (x0, y) to the loop's end, where a 1-pixel bar runs back to barTo (the
+    // marker's height: up to the top for markers, down to the bottom for hot loops)
     if (x1 <= x0 + 1.0f) return;
+    const float yA = juce::jmin (y, barTo), yB = juce::jmax (y, barTo);
     g.setColour (juce::Colours::black.withAlpha (0.6f));
-    g.fillRect (x0, y - 1.0f, x1 - x0, 3.0f);
+    g.fillRect (x0, y - 1.0f, x1 - x0 + 1.0f, 3.0f);
+    g.fillRect (x1 - 1.0f, yA, 3.0f, yB - yA + 1.0f);
     g.setColour (c);
-    g.fillRect (x0, y, x1 - x0, 1.0f);
-    const float s = juce::jmax (2.0f, tri * 0.55f);
-    juce::Path p;
-    if (fromTop) p.addTriangle (x1 - s, y - s * 0.6f, x1 + s, y - s * 0.6f, x1, y + s * 0.9f);
-    else         p.addTriangle (x1 - s, y + s * 0.6f, x1 + s, y + s * 0.6f, x1, y - s * 0.9f);
-    fillOutlined (g, p, c);
+    g.fillRect (x0, y, x1 - x0 + 1.0f, 1.0f);
+    g.fillRect (x1, yA, 1.0f, yB - yA + 1.0f);
+}
+
+/** Loop lines that overlap go one above the other: each gets the lowest free lane (0 = the marker's own height). */
+template <typename Item>
+inline void assignLoopLanes (std::vector<Item>& items)
+{
+    std::sort (items.begin(), items.end(), [] (const Item& a, const Item& b) { return a.x < b.x; });
+    std::vector<float> laneEnds;
+    for (auto& it : items)
+    {
+        int lane = 0;
+        while (lane < (int) laneEnds.size() && laneEnds[(size_t) lane] >= it.x - 1.0f) ++lane;
+        if (lane == (int) laneEnds.size()) laneEnds.push_back (it.xe);
+        else laneEnds[(size_t) lane] = it.xe;
+        it.lane = lane;
+    }
 }
 
 /** A thin vertical line between groups of buttons. */
@@ -193,6 +209,8 @@ inline void paintOverviewMarks (juce::Graphics& g, juce::Rectangle<float> r, con
         return xs;
     };
     const float tri = (compact ? 3.0f : 4.0f) * overviewMarkerScale();
+    struct LoopLine { float x, xe; juce::Colour c; int lane; };
+    std::vector<LoopLine> topLoops;
 
     // Phrases along the bottom
     float bottom = r.getBottom();
@@ -245,15 +263,15 @@ inline void paintOverviewMarks (juce::Graphics& g, juce::Rectangle<float> r, con
                 const bool loop = k.end > k.start;
                 if (loop)
                 {
-                    // (no area: the loop is highlighted only while it plays) - the mode's line at the start, and a thin
-                    // line from the marker to a small marker at the loop's end
+                    // (no area: the loop is highlighted only while it plays) - the mode's line at the start; the line to
+                    // its end is drawn after (overlapping ones stack)
                     const float xe = folded ? x + (float) ((k.end - k.start) / total) * r.getWidth() : xOfDisp (k.end);
                     if (k.mode != 0)
                     {
                         g.setColour (juce::Colour (k.mode == 1 ? activeLoopLine : cycleLoopLine));
                         g.fillRect (x - 0.5f, r.getY(), 1.5f, bottom - r.getY());
                     }
-                    paintLoopEnd (g, x + tri, xe, r.getY() + tri * 0.55f, tri, k.colour, true);
+                    topLoops.push_back ({ x, xe, k.colour, 0 });
                 }
                 juce::Path p;
                 p.addTriangle (x - tri, r.getY(), x + tri, r.getY(), x, r.getY() + tri * 1.3f);
@@ -278,9 +296,26 @@ inline void paintOverviewMarks (juce::Graphics& g, juce::Rectangle<float> r, con
             }
         }
     }
-    // Hot cues last: triangles pointing up from the bottom. Hot loops get a thin line to a small triangle at their end.
+    // Loop markers' lines to their ends: from the triangle's point, a bar at the end up to the top. Overlapping ones
+    // stack (the later one higher, drawn behind the earlier one's end bar).
+    {
+        assignLoopLanes (topLoops);
+        const float pointY = r.getY() + tri * 1.3f;
+        for (int i = (int) topLoops.size(); --i >= 0;)
+        {
+            const auto& L = topLoops[(size_t) i];
+            const float y = pointY - (float) L.lane * 2.0f;
+            if (L.lane > 0) { g.setColour (L.c); g.fillRect (L.x, y, 1.0f, pointY - y); }   // up from its point to its lane
+            paintLoopEnd (g, L.x, L.xe, y, r.getY(), L.c);
+        }
+    }
+
+    // Hot cues last, along the bottom (just clear of the phrase bars): a triangle with the pad letter; a hot loop is a
+    // flag - a line half way up with the letter in a little square off its top - with a line to its end like a marker's.
     // Hot cues on top of each other share one triangle, split into their colours.
-    struct Hot { float x, xe; juce::Colour c; bool loop; };
+    const float hotBase = bottom - 1.5f;
+    const float hotTri = tri * (compact ? 1.0f : 1.45f), hotH = hotTri * (compact ? 1.4f : 1.5f);
+    struct Hot { float x, xe; juce::Colour c; bool loop; int pad; int lane = 0; };
     std::vector<Hot> hots;
     for (auto& k : m.marks)
         if (k.kind == 1)
@@ -288,32 +323,73 @@ inline void paintOverviewMarks (juce::Graphics& g, juce::Rectangle<float> r, con
             {
                 const bool loop = k.end > k.start;
                 const float xe = loop ? (folded ? x + (float) ((k.end - k.start) / total) * r.getWidth() : xOfDisp (k.end)) : x;
-                hots.push_back ({ x, xe, k.colour, loop });
+                hots.push_back ({ x, xe, k.colour, loop, k.hot });
             }
-    for (auto& h : hots)
-        if (h.loop) paintLoopEnd (g, h.x + tri, h.xe, bottom - tri * 0.6f, tri, h.c, false);
-    std::sort (hots.begin(), hots.end(), [] (const Hot& a, const Hot& b) { return a.x < b.x; });
-    for (size_t i = 0; i < hots.size();)
+    auto letterOf = [] (int pad) { return pad >= 0 ? juce::String::charToString ((juce::juce_wchar) ('A' + pad)) : juce::String(); };
+    const auto letterFont = psyched::Fonts::mono (juce::jmax (6.5f, hotTri * 1.35f), true);
+    // hot loops: their lines first (stacked like the markers'), then the flags
+    {
+        std::vector<Hot> loops;
+        for (auto& h : hots) if (h.loop) loops.push_back (h);
+        assignLoopLanes (loops);
+        const float lineY = hotBase - hotH;
+        for (int i = (int) loops.size(); --i >= 0;)
+        {
+            const auto& L = loops[(size_t) i];
+            const float y = lineY - (float) L.lane * 2.0f;
+            paintLoopEnd (g, L.x, L.xe, y, hotBase, L.c);
+        }
+        const float flagTop = r.getY() + (bottom - r.getY()) * 0.5f;
+        for (auto& L : loops)
+        {
+            g.setColour (juce::Colours::black.withAlpha (0.6f));
+            g.fillRect (L.x - 1.0f, flagTop, 3.0f, hotBase - flagTop);
+            g.setColour (L.c);
+            g.fillRect (L.x, flagTop, 1.0f, hotBase - flagTop);
+            if (! compact)
+            {
+                const float fs = juce::jmax (8.0f, hotTri * 2.2f);
+                auto flag = juce::Rectangle<float> (L.x, flagTop, fs, fs);
+                g.setColour (L.c);
+                g.fillRect (flag);
+                g.setColour (juce::Colours::black.withAlpha (0.85f));
+                g.drawRect (flag, 1.0f);
+                g.setFont (letterFont);
+                g.drawText (letterOf (L.pad), flag, juce::Justification::centred, false);
+            }
+        }
+    }
+    std::vector<Hot> cues;
+    for (auto& h : hots) if (! h.loop) cues.push_back (h);
+    std::sort (cues.begin(), cues.end(), [] (const Hot& a, const Hot& b) { return a.x < b.x; });
+    for (size_t i = 0; i < cues.size();)
     {
         size_t j = i + 1;
-        while (j < hots.size() && hots[j].x - hots[i].x < tri * 0.6f) ++j;   // these overlap
-        const float x = hots[i].x;
+        while (j < cues.size() && cues[j].x - cues[i].x < hotTri * 0.6f) ++j;   // these overlap
+        const float x = cues[i].x;
         juce::Path p;
-        p.addTriangle (x - tri, bottom, x + tri, bottom, x, bottom - tri * 1.4f);
-        if (j - i == 1) fillOutlined (g, p, hots[i].c);
+        p.addTriangle (x - hotTri, hotBase, x + hotTri, hotBase, x, hotBase - hotH);
+        if (j - i == 1) fillOutlined (g, p, cues[i].c);
         else
         {
             const int n = (int) (j - i);
-            const float w = tri * 2.0f / (float) n;
+            const float w = hotTri * 2.0f / (float) n;
             for (int q = 0; q < n; ++q)
             {
                 juce::Graphics::ScopedSaveState ss (g);
-                g.reduceClipRegion (juce::Rectangle<float> (x - tri + w * (float) q, bottom - tri * 1.5f, w, tri * 1.6f).getSmallestIntegerContainer());
-                g.setColour (hots[i + (size_t) q].c);
+                g.reduceClipRegion (juce::Rectangle<float> (x - hotTri + w * (float) q, hotBase - hotH - 1.0f, w, hotH + 2.0f).getSmallestIntegerContainer());
+                g.setColour (cues[i + (size_t) q].c);
                 g.fillPath (p);
             }
             g.setColour (juce::Colours::black.withAlpha (0.85f));
             g.strokePath (p, juce::PathStrokeType (1.0f));
+        }
+        if (! compact && j - i == 1)
+        {
+            g.setColour (juce::Colours::black);
+            g.setFont (letterFont);
+            g.drawText (letterOf (cues[i].pad), juce::Rectangle<float> (x - hotTri, hotBase - hotH * 0.78f, hotTri * 2.0f, hotH * 0.78f),
+                        juce::Justification::centred, false);
         }
         i = j;
     }

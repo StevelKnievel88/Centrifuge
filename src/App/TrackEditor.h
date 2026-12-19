@@ -41,6 +41,8 @@ public:
         A point becoming a loop gets loopBeats beats. */
     void convertCue (int deck, bool fromHot, int index, int target, double loopBeats);
     /** Moves hot cue `from` to pad `to`; if `to` has one, the two swap. */
+    /** Puts a hot cue into the gap before slot `before` (0-8), the later pads moving along one to make room. */
+    void insertHotCue (int deck, int from, int before);
     void moveHotCue (int deck, int from, int to);
     static std::vector<float> lowOnsets (const TrackAudio& a, double& hop);   // hop in: wanted, out: actual
     double currentBpm (int deck) const;

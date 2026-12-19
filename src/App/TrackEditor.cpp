@@ -567,6 +567,37 @@ void TrackEditor::moveHotCue (int deck, int from, int to)
     });
 }
 
+void TrackEditor::insertHotCue (int deck, int from, int before)
+{
+    // into the gap before slot `before` (0..8): the pads from there move along one, up to the first empty slot
+    if (from < 0 || from >= 8 || before < 0 || before > 8 || isLocked (deck, UserLists::lockHotCues)) return;
+    editVersion (deck, [&] (TrackVersion& v)
+    {
+        if (! v.hot[(size_t) from]) return;
+        auto moving = v.hot[(size_t) from];
+        v.hot[(size_t) from].reset();
+        int p = juce::jmin (before, 7);
+        if (before == 8 && v.hot[7]) p = 8;   // after the last pad
+        int e = -1;
+        for (int i = juce::jmin (p, 7); i < 8 && e < 0; ++i) if (! v.hot[(size_t) i]) e = i;
+        if (p < 8 && ! v.hot[(size_t) p]) e = p;
+        if (e >= 0)
+        {
+            for (int i = e; i > p; --i) v.hot[(size_t) i] = v.hot[(size_t) i - 1];
+            v.hot[(size_t) p] = moving;
+        }
+        else
+        {
+            // nothing free after it: the pads before it move back one instead
+            for (int i = p - 1; i >= 0 && e < 0; --i) if (! v.hot[(size_t) i]) e = i;
+            if (e < 0) { v.hot[(size_t) from] = moving; return; }
+            for (int i = e; i < p - 1; ++i) v.hot[(size_t) i] = v.hot[(size_t) i + 1];
+            v.hot[(size_t) p - 1] = moving;
+        }
+        for (int i = 0; i < 8; ++i) if (v.hot[(size_t) i]) v.hot[(size_t) i]->hotIndex = i;
+    });
+}
+
 void TrackEditor::convertCue (int deck, bool fromHot, int index, int target, double loopBeats)
 {
     auto& s = sessions[(size_t) deck];

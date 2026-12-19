@@ -58,6 +58,8 @@ public:
     ~CentrifugeLibrary();
 
     bool isOpen() const noexcept { return db != nullptr; }
+    /** A consistent copy of the whole database (safe while it's in use), for backups and exports. */
+    bool snapshotTo (const juce::File& target) const;
     juce::String getError() const { return openError; }
     int size() const;
 

@@ -24,6 +24,8 @@ public:
     void mouseMove (const juce::MouseEvent&) override;
     /** The overview's height (0 = automatic), shared by both decks; set by dragging the line under an overview. */
     inline static float overviewHeightPref = 0.0f;
+    /** The deck's height with the overview at `overview` px: everything else keeps its size (the decks grow down). */
+    static int heightFor (float overview) { return (int) std::ceil (8.0f + 38.0f + 26.0f + 6.0f + overview + gridStripH + 1.0f + 8.0f + 26.0f + 6.0f + 22.0f + 6.0f + 32.0f + 8.0f); }
     std::function<void (float height, bool finished)> onOverviewHeightChanged;
     void mouseUp (const juce::MouseEvent&) override;
 

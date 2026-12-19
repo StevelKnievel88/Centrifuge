@@ -1,3 +1,4 @@
+#include "App/LibraryBackup.h"
 #include "App/MainComponent.h"
 #include "UI/KeysWindow.h"
 #include "App/EditExporter.h"
@@ -1651,6 +1652,8 @@ public:
             s.save();
         }
 
+        // a restored library, imported settings or a factory reset waiting from the last run
+        LibraryBackup::applyPending();
         juce::Desktop::getInstance().setScreenSaverEnabled (false);
         window = std::make_unique<MainWindow>();
 

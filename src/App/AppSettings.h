@@ -63,6 +63,12 @@ struct AppSettings
     int previewShape = 1;              // 0 full, 1 half (bars from the bottom)       // browser column order and widths
     juce::uint32 singleColour = 0xff3d9bff;
     juce::uint32 previewColour = 0xff3d9bff;
+    // Google Drive backup (Settings > GOOGLE DRIVE BACKUP): your own Google Cloud OAuth client, the sign-in it got,
+    // the Drive folder backups go into, and how often
+    juce::String driveClientId, driveClientSecret, driveRefreshToken, driveFolderId, driveAccount;
+    bool driveAuto = true;
+    int driveEveryHours = 24, driveKeep = 10;
+    juce::String driveLastBackup;      // ISO time of the last good backup
     float playOverviewH = 0.0f;   // PLAY decks' overview height (0 = automatic)
     int prepOverviewH = 46;       // PREP's overview height
     bool phraseBarsOn = true, phraseTintOn = false, phraseWaveOn = false;   // how phrases show on the waveforms

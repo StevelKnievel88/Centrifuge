@@ -1,4 +1,5 @@
 #pragma once
+#include "DriveBackup.h"
 #include "AppSettings.h"
 #include "TrackLoader.h"
 #include "../Control/MidiManager.h"
@@ -44,13 +45,21 @@ public:
     void skipSplash();
     bool keyPressed (const juce::KeyPress&) override;
     void performKeyAction (const juce::String& action, bool down);
+    void exportCentrifugeLibrary (bool withSettings);
+    void importCentrifugeLibrary();
+    void runDriveBackup (bool manual);
+    DriveBackup drive;
+    juce::String driveError;
+    juce::uint32 lastDriveCheck = 0, lastDriveTry = 0;
+    std::map<int, juce::uint32> keyRepeatSeen;   // key code -> when it was last seen (auto-repeat detection)
     bool keyStateChanged (bool isKeyDown) override;
     static double loudnessOf (const TrackAudio& a);
     void applyAutoGain (int deck, LoadedTrack::Ptr t);
     std::map<int, double> loudness;   // by track serial (dB)
     juce::Rectangle<int> masterArea;
     juce::Slider masterVolume;
-    float shownPeak = 0.0f, shownPeakR = 0.0f;   // master meter, left / right
+    float shownPeak = 0.0f, shownPeakR = 0.0f;
+    float shownRms[2] { 0.0f, 0.0f };   // the meter's bright part (average level)   // master meter, left / right
     juce::Rectangle<int> masterMeters;           // the two meters under the master slider
 
     // Used by the command-line demo / preview mode
@@ -169,6 +178,7 @@ private:   // (after the browser: it shows it)
     juce::CriticalSection importNameLock;
     std::atomic<bool> stopImport { false };
     std::unique_ptr<juce::FileChooser> musicChooser;
+    std::unique_ptr<juce::FileChooser> fileChooser;   // library / settings export and import
     juce::uint32 flashUntil = 0;
     int seenLibraryChanges = -1;
     juce::uint32 lastLibraryRefresh = 0;

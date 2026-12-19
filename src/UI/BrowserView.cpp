@@ -278,6 +278,7 @@ BrowserView::BrowserView (LibraryManager& lib, StemManager& stems) : library (li
     hdr.addColumn ("BPM", 4, 64, 50, 90);
     hdr.addColumn ("Key", 5, 50, 40, 80);
     hdr.addColumn ("Time", 6, 60, 50, 90);
+    hdr.addColumn ("Type", 19, 52, 40, 90);   // the file's type (FLAC, MP3, WAV...)
     hdr.addColumn ("Genre", 7, 120, 60, 400);
     hdr.addColumn ("Stems", 8, 84, 40, 120);
     hdr.addColumn ("Cues", 9, 46, 36, 70);
@@ -618,6 +619,7 @@ void BrowserView::applyFilter()
                 case 6: c = x.durationSec < y.durationSec ? -1 : (x.durationSec > y.durationSec ? 1 : 0); break;
                 case 7: c = x.genre.compareNatural (y.genre); break;
                 case 18: c = x.album.compareNatural (y.album); break;
+                case 19: c = x.file.getFileExtension().compareIgnoreCase (y.file.getFileExtension()); break;
                 case 9: c = x.numCues - y.numCues; break;
                 case 10: c = (int) x.versionsDiffer - (int) y.versionsDiffer; break;
                 case 12: c = x.rating - y.rating; break;
@@ -762,6 +764,7 @@ void BrowserView::paintCell (juce::Graphics& g, int row, int col, int w, int h, 
         }
         case 7: s = t.genre; g.setColour (Theme::textDim); break;
         case 18: s = t.album; g.setColour (Theme::textDim); break;
+        case 19: s = t.file.getFileExtension().trimCharactersAtStart (".").toUpperCase(); g.setColour (Theme::textDim); just = juce::Justification::centred; break;
         case 8:
         {
             const int q = stemQualityOf (t);

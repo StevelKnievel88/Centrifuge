@@ -61,6 +61,19 @@ private:
     juce::TextButton choose { "CHOOSE..." }, go { "EXPORT" }, cancel { "CLOSE" };
     std::unique_ptr<juce::FileChooser> chooser;
 
+    // what to do with each kind of thing (keep / convert / leave out), remembered between exports
+    struct ChoicesList : public juce::Component
+    {
+        std::vector<std::unique_ptr<juce::ComboBox>> boxes;
+        void paint (juce::Graphics&) override;
+        void resized() override;
+        static constexpr int rowH = 28;
+    };
+    juce::Viewport choicesView;
+    ChoicesList choicesList;
+    void loadChoices();
+    ExportChoices currentChoices() const;
+
     juce::ThreadPool pool { 1 };
     std::atomic<bool> running { false }, stop { false };
     std::atomic<float> progress { 0.0f };

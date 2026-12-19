@@ -161,7 +161,8 @@ private:
     float listRowsTop = 0.0f, listRowH = 24.0f;
     int dragPhrase = -1, dragTarget = -1;
     bool showAllHot = false;               // HOT CUES list: all 8 slots, to reorder
-    int dragHot = -1, dragHotTarget = -1;  // the slot being dragged, the one it's over
+    int dragHot = -1, dragHotTarget = -1;  // the slot being dragged, the one it's over (or the gap before it)
+    bool dragHotBetween = false;
     int listWidth = 300;
     int overviewHeight = 46, resizeStartH = 46;
     bool resizingOverview = false;

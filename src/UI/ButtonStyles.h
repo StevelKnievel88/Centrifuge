@@ -160,6 +160,17 @@ inline void paintStyledChip (juce::Graphics& g, juce::Rectangle<float> r, const 
     paintChipState (g, r, text, lit, isPressed ? ButtonStyle::pressed : isOn ? ButtonStyle::on : ButtonStyle::off, s);
 }
 
+/** A shaped button's colour (the triangle arrows): your OFF outline colour for it if set, else your ON one, else the usual. */
+inline juce::Colour arrowColour (const juce::String& id, juce::Colour usual)
+{
+    if (auto* s = ButtonStyles::get().find (id))
+    {
+        if (s->isSet (ButtonStyle::off, ButtonStyle::outline)) return s->get (ButtonStyle::off, ButtonStyle::outline);
+        if (s->isSet (ButtonStyle::on, ButtonStyle::outline)) return s->get (ButtonStyle::on, ButtonStyle::outline);
+    }
+    return usual;
+}
+
 /** A colour you've chosen for a dial / icon (its style's ON outline), or the usual one. */
 inline juce::Colour styledColour (const juce::String& key, juce::Colour usual, int state = ButtonStyle::on, int part = ButtonStyle::outline)
 {

@@ -627,4 +627,20 @@ std::shared_ptr<LibrarySource> CentrifugeLibrary::makeSource (int view) const
     return src;
 }
 
+bool CentrifugeLibrary::snapshotTo (const juce::File& target) const
+{
+    if (db == nullptr) return false;
+    target.deleteFile();
+    sqlite3* dst = nullptr;
+    if (sqlite3_open (target.getFullPathName().toRawUTF8(), &dst) != SQLITE_OK) { if (dst) sqlite3_close (dst); return false; }
+    bool ok = false;
+    if (auto* b = sqlite3_backup_init (dst, "main", db, "main"))
+    {
+        ok = sqlite3_backup_step (b, -1) == SQLITE_DONE;
+        sqlite3_backup_finish (b);
+    }
+    sqlite3_close (dst);
+    return ok;
+}
+
 } // namespace orbit

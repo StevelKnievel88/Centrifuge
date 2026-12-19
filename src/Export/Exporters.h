@@ -1,6 +1,7 @@
 #pragma once
 #include "../Library/TrackVersion.h"
 #include "../Audio/AudioFileLoader.h"
+#include <map>
 
 namespace orbit
 {
@@ -34,6 +35,34 @@ struct ExportProgress
 {
     std::function<bool (float progress, const juce::String& what)> report;   // return false to cancel
 };
+
+/** What to do with each kind of thing when exporting for rekordbox (XML or USB). Things rekordbox can hold can be
+    kept, converted or left out; things it can't hold can be converted or left out. */
+struct ExportChoices
+{
+    struct Element
+    {
+        const char* id;
+        const char* label;
+        bool compatible;                   // rekordbox can hold it as it is
+        std::vector<const char*> options;  // option 0 is the default; "keep", "skip" and "to:..." ids
+        std::vector<const char*> labels;
+    };
+    static const std::vector<Element>& elements();
+
+    std::map<juce::String, juce::String> chosen;   // element id -> option id
+    juce::String get (const juce::String& id) const;
+
+    juce::var toVar() const;
+    static ExportChoices fromVar (const juce::var&);
+    static juce::File file();               // remembered between exports
+    static ExportChoices load();
+    void save() const;
+};
+
+/** The version to write for rekordbox, from the full version, following the choices (cue colours always snap to the
+    nearest rekordbox colours). `info` gets the track-level choices (key, colour, rating, comments, tags). */
+TrackVersion versionForRekordbox (const TrackVersion& full, TrackInfo& info, const ExportChoices& choices, const juce::StringArray& tags);
 
 /** Writes a rekordbox XML collection (File > Import in rekordbox, or its "rekordbox xml" view). */
 bool writeRekordboxXml (const juce::File& file, const std::vector<ExportItem>& items, const ExportList& playlists,

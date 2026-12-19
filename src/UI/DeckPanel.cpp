@@ -58,9 +58,10 @@ void DeckPanel::resized()
     // (the bar grid's strip comes on top of the overview's own height: the deck is that much taller)
     const float fixed = 6.0f + 8.0f + 26.0f + 6.0f + 22.0f + 6.0f + 30.0f + gridStripH + 1.0f;
     // (drag the line under the overview to set its height: both decks follow)
-    const float room = juce::jmax (22.0f, r.getHeight() - fixed);
+    // (a height you've dragged it to: the deck itself grows to fit - see heightFor)
     const float autoH = juce::jlimit (22.0f, 56.0f, juce::jmin ((r.getHeight() - gridStripH - 1.0f) * 0.36f, r.getHeight() - fixed));
-    rowOverview = r.removeFromTop ((overviewHeightPref > 0.0f ? juce::jlimit (22.0f, room, overviewHeightPref) : autoH) + gridStripH + 1.0f);
+    rowOverview = r.removeFromTop ((overviewHeightPref > 0.0f ? juce::jlimit (22.0f, juce::jmax (22.0f, r.getHeight() - fixed), overviewHeightPref) : autoH)
+                                   + gridStripH + 1.0f);
     r.removeFromTop (8.0f);
     rowPads = r.removeFromTop (26.0f);
     r.removeFromTop (6.0f);
@@ -616,8 +617,8 @@ void DeckPanel::paint (juce::Graphics& g)
             auto prev = r.removeFromLeft (22.0f);
             psyched::paintLabel (g, "Marker", r.removeFromLeft (52.0f), juce::Justification::centred, Theme::textDim, 10.5f);
             auto next = r.removeFromLeft (22.0f);
-            triButton (prev, true, mc, heldAction == pp + "callprev");
-            triButton (next, false, mc, heldAction == pp + "callnext");
+            triButton (prev, true, canCall ? arrowColour (pp + "callprev", mc) : mc, heldAction == pp + "callprev");
+            triButton (next, false, canCall ? arrowColour (pp + "callnext", mc) : mc, heldAction == pp + "callnext");
             regions.push_back ({ prev, pp + "callprev", 0 });
             regions.push_back ({ next, pp + "callnext", 0 });
         }
@@ -673,10 +674,11 @@ void DeckPanel::paint (juce::Graphics& g)
                                                    : juce::Rectangle<float> (t.getX(), t.getY(), 1.6f, t.getHeight()));
                 iconChip (g, b, lit, c, [pth] (juce::Graphics& gg, juce::Colour ic) { gg.setColour (ic); gg.fillPath (pth); });
             };
-            auto tPrev = vfit (r.removeFromLeft (28.0f)); r.removeFromLeft (2.0f);
-            auto tNext = vfit (r.removeFromLeft (28.0f)); r.removeFromLeft (6.0f);
-            auto sBack = vfit (r.removeFromLeft (28.0f)); r.removeFromLeft (2.0f);
-            auto sFwd = vfit (r.removeFromLeft (28.0f));
+            // as tall as CUE and PLAY
+            auto tPrev = r.removeFromLeft (30.0f).reduced (0.0f, 2.0f); r.removeFromLeft (2.0f);
+            auto tNext = r.removeFromLeft (30.0f).reduced (0.0f, 2.0f); r.removeFromLeft (6.0f);
+            auto sBack = r.removeFromLeft (30.0f).reduced (0.0f, 2.0f); r.removeFromLeft (2.0f);
+            auto sFwd = r.removeFromLeft (30.0f).reduced (0.0f, 2.0f);
             icon (tPrev, -1, true, false, Theme::text);
             icon (tNext, 1, true, false, Theme::text);
             icon (sBack, -1, false, st.searchDir.load() < 0, Theme::sync);
@@ -698,7 +700,13 @@ void DeckPanel::paint (juce::Graphics& g)
         }
         r.removeFromLeft (6.0f);
         resoArea = r.removeFromLeft (juce::jmin (34.0f, r.getHeight())).reduced (1.0f);
-        paintResonanceKnob (g, resoArea, st.stemResonance.load(), styledColour ("stemreso", Theme::sync));
+        {
+            // greyed while the stem controls are on VOLUME (the resonance is the filters')
+            juce::Graphics::ScopedSaveState ss (g);
+            if (! router.isStemCtlFilterMode (deck)) g.setOpacity (0.35f);
+            paintResonanceKnob (g, resoArea, st.stemResonance.load(),
+                                router.isStemCtlFilterMode (deck) ? styledColour ("stemreso", Theme::sync) : Theme::textFaint);
+        }
         regions.push_back ({ resoArea, p + "stem.resonance", 8 });
         r.removeFromLeft (6.0f);
         const bool ready = st.stemsReady.load();
@@ -1046,6 +1054,12 @@ void DeckPanel::mouseDown (const juce::MouseEvent& e)
         if (r->kind == 12) { showDialColourMenu (this, screen, "scrub", Theme::sync, "Scrub dial colour"); return; }
         if (r->kind == 8)  { showDialColourMenu (this, screen, "stemreso", Theme::sync, "Resonance dial colour"); return; }
         if (r->kind == 7)  { showDialColourMenu (this, screen, "overviewgrid", Theme::sync, "Grid button colour"); return; }
+        // the marker arrows (shapes, not boxes): their colours
+        if (r->action.endsWith (".callprev") || r->action.endsWith (".callnext"))
+        {
+            ButtonStyleEditor::show (screen, r->action, r->action.endsWith ("prev") ? "Previous marker" : "Next marker", Theme::bad);
+            return;
+        }
         // right-click a button: its own colours
         if (r->kind == 0 || r->kind == 14 || r->kind == 11)
             for (auto& c : chipsDrawn)

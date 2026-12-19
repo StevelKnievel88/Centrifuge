@@ -1,5 +1,6 @@
 #include "LibraryDialogs.h"
 #include "Theme.h"
+#include "../Library/UserLists.h"
 
 namespace orbit
 {
@@ -50,6 +51,18 @@ ExportView::ExportView (CentrifugeLibrary& l, AudioFileLoader& fl, StemManager& 
             if (fc.getResult() != juce::File()) path.setText (fc.getResult().getFullPathName(), false);
         });
     };
+    // what goes on it: one row per kind of thing
+    for (auto& e : ExportChoices::elements())
+    {
+        auto cb = std::make_unique<juce::ComboBox>();
+        for (size_t i = 0; i < e.labels.size(); ++i) cb->addItem (e.labels[i], (int) i + 1);
+        choicesList.addAndMakeVisible (cb.get());
+        choicesList.boxes.push_back (std::move (cb));
+    }
+    choicesView.setViewedComponent (&choicesList, false);
+    choicesView.setScrollBarsShown (true, false);
+    addAndMakeVisible (choicesView);
+    cardHeight = 720;
     go.onClick = [this] { if (! running) start(); };
     cancel.onClick = [this] { if (running) { stop = true; cancel.setButtonText ("STOPPING..."); } else close(); };
 }
@@ -87,12 +100,63 @@ void ExportView::open (bool toUsb)
     {
         path.setText (juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Centrifuge for rekordbox.xml").getFullPathName(), false);
     }
+    loadChoices();
     go.setEnabled (true);
     cancel.setButtonText ("CLOSE");
     setVisible (true);
     toFront (true);
     resized();
     repaint();
+}
+
+void ExportView::loadChoices()
+{
+    const auto ch = ExportChoices::load();
+    const auto& els = ExportChoices::elements();
+    for (size_t i = 0; i < els.size(); ++i)
+    {
+        const auto opt = ch.get (els[i].id);
+        int idx = 0;
+        for (size_t k = 0; k < els[i].options.size(); ++k) if (opt == els[i].options[k]) idx = (int) k;
+        choicesList.boxes[i]->setSelectedId (idx + 1, juce::dontSendNotification);
+    }
+}
+
+ExportChoices ExportView::currentChoices() const
+{
+    ExportChoices ch;
+    const auto& els = ExportChoices::elements();
+    for (size_t i = 0; i < els.size(); ++i)
+    {
+        const int idx = juce::jlimit (0, (int) els[i].options.size() - 1, choicesList.boxes[i]->getSelectedId() - 1);
+        ch.chosen[els[i].id] = els[i].options[(size_t) idx];
+    }
+    return ch;
+}
+
+void ExportView::ChoicesList::resized()
+{
+    for (size_t i = 0; i < boxes.size(); ++i)
+        boxes[i]->setBounds (getWidth() - 330, (int) i * rowH + 2, 326, rowH - 4);
+}
+
+void ExportView::ChoicesList::paint (juce::Graphics& g)
+{
+    const auto& els = ExportChoices::elements();
+    for (size_t i = 0; i < els.size(); ++i)
+    {
+        auto r = juce::Rectangle<int> (0, (int) i * rowH, getWidth() - 340, rowH);
+        if (i % 2) { g.setColour (Theme::panelHi.withAlpha (0.5f)); g.fillRect (r.withWidth (getWidth())); }
+        g.setColour (Theme::text);
+        g.setFont (Theme::font (13.0f, true));
+        g.drawText (els[i].label, r.withTrimmedLeft (6).removeFromLeft (190), juce::Justification::centredLeft, true);
+        if (! els[i].compatible)
+        {
+            g.setColour (Theme::warn.withAlpha (0.8f));
+            g.setFont (Theme::font (11.0f));
+            g.drawText ("rekordbox can't hold these", r.withTrimmedLeft (200), juce::Justification::centredLeft, true);
+        }
+    }
 }
 
 void ExportView::layoutCard (juce::Rectangle<int> c)
@@ -111,6 +175,11 @@ void ExportView::layoutCard (juce::Rectangle<int> c)
     path.setBounds (p);
     xzStems.setBounds (row (24));
     xzStems.setVisible (usb);
+    if (! usb) r.removeFromTop (34);
+    r.removeFromTop (54 + 22);   // the note, then "WHAT GOES ON IT"
+    r.removeFromBottom (36 + 50);
+    choicesView.setBounds (r);
+    choicesList.setSize (r.getWidth() - choicesView.getScrollBarThickness() - 2, (int) ExportChoices::elements().size() * ChoicesList::rowH);
     auto buttons = c.reduced (24, 18).removeFromBottom (36);
     cancel.setBounds (buttons.removeFromRight (110));
     buttons.removeFromRight (10);
@@ -141,6 +210,9 @@ void ExportView::paint (juce::Graphics& g)
         : "In rekordbox's Preferences, set this file as the \"rekordbox xml\" library. It then shows up in rekordbox's "
           "\"rekordbox xml\" tree, where you can import tracks and playlists into your collection.";
     g.drawFittedText (note, r.removeFromTop (54), juce::Justification::topLeft, 4);
+    g.setFont (psyched::Fonts::label (10.5f));
+    g.setColour (Theme::textDim);
+    g.drawText ("WHAT GOES ON IT  (cue colours go to the nearest rekordbox colour)", r.removeFromTop (22), juce::Justification::centredLeft);
 
     juce::String s;
     {
@@ -179,13 +251,13 @@ std::vector<ExportItem> ExportView::collect (ExportList& playlists) const
         {
             if (auto f = itemOfTrack.find (t->id); f != itemOfTrack.end()) return f->second;
             itemOfTrack[t->id] = (int) items.size();
-            items.push_back ({ t->info, (useCf ? t->cf : t->rb).limitedForRekordbox(), t->cf, t->key });
+            items.push_back ({ t->info, useCf ? t->cf : t->rb, t->cf, t->key });
         }
         else
         {
             // Not in the library yet: rekordbox's own data
             auto v = CentrifugeLibrary::readRekordboxVersion (info);
-            items.push_back ({ info, v.limitedForRekordbox(), v, CueStore::keyFor (info, info.durationSec) });
+            items.push_back ({ info, v, v, CueStore::keyFor (info, info.durationSec) });
         }
         return (int) items.size() - 1;
     };
@@ -196,7 +268,7 @@ std::vector<ExportItem> ExportView::collect (ExportList& playlists) const
         for (auto& t : library.allTracks())
         {
             itemOfTrack[t.id] = (int) items.size();
-            items.push_back ({ t.info, (useCf ? t.cf : t.rb).limitedForRekordbox(), t.cf, t.key });
+            items.push_back ({ t.info, useCf ? t.cf : t.rb, t.cf, t.key });
         }
         const auto pls = library.allPlaylists();
         std::function<void (ExportList&, juce::int64)> build = [&] (ExportList& node, juce::int64 parent)
@@ -245,6 +317,13 @@ void ExportView::start()
 
     auto playlists = std::make_shared<ExportList>();
     auto items = std::make_shared<std::vector<ExportItem>> (collect (*playlists));
+    // what goes on it: each kind of thing kept, converted or left out (and remembered for next time)
+    {
+        const auto ch = currentChoices();
+        ch.save();
+        for (auto& it : *items)
+            it.version = versionForRekordbox (it.version, it.info, ch, it.info.libraryId > 0 ? UserLists::get().tagsOf (it.info.libraryId) : juce::StringArray());
+    }
     if (items->empty())
     {
         const juce::ScopedLock sl (statusLock);

@@ -11,13 +11,114 @@
 namespace orbit
 {
 
+/** A row of buttons, each as wide as its text needs. */
+class ButtonRow : public juce::Component
+{
+public:
+    void add (const juce::String& text, std::function<void (juce::TextButton&)> click)
+    {
+        auto* b = buttons.add (new juce::TextButton (text));
+        b->onClick = [b, click] { click (*b); };
+        addAndMakeVisible (b);
+    }
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        for (auto* b : buttons)
+        {
+            const int w = juce::jmin (r.getWidth(), (int) psyched::Fonts::chip (11.5f).getStringWidthFloat (b->getButtonText()) + 34);
+            b->setBounds (r.removeFromLeft (w));
+            r.removeFromLeft (8);
+        }
+    }
+    juce::OwnedArray<juce::TextButton> buttons;
+};
+
+/** A line (or two) of help text; with `live`, it shows that and keeps it up to date. */
+class NoteLine : public juce::Component, private juce::Timer
+{
+public:
+    explicit NoteLine (juce::String t) : text (std::move (t)) { startTimer (1000); }
+    std::function<juce::String()> live;
+    void paint (juce::Graphics& g) override
+    {
+        g.setColour (live ? Theme::text : Theme::textDim);
+        g.setFont (Theme::font (12.5f));
+        g.drawFittedText (live ? live() : text, getLocalBounds(), juce::Justification::centredLeft, 3);
+    }
+private:
+    juce::String text;
+    void timerCallback() override { if (live) repaint(); }
+};
+
 class SettingsView::Content : public juce::Component, private juce::ChangeListener
 {
 public:
+    struct Row { juce::Component* comp; int height; juce::String label; juce::Rectangle<int> labelBounds; };
+
     Content (AppSettings& s, AudioEngine& e, std::function<void()> changed, std::function<void()> reload, bool stemsPage)
         : settings (s), engine (e), onChanged (std::move (changed)), onReload (std::move (reload)), stemsOnly (stemsPage),
           deviceSelector (e.getDeviceManager(), 0, 0, 2, 12, false, false, true, false)
     {
+        addSection ("BACKUP AND RESET");
+        {
+            auto* row1 = new ButtonRow();
+            row1->add ("RESET ALL SETTINGS", [this] (juce::TextButton& b) { confirmThen (b, "RESET ALL SETTINGS", [] { if (SettingsView::hooks.resetAll) SettingsView::hooks.resetAll(); }); });
+            row1->add ("FACTORY RESET - KEEP MY THINGS", [this] (juce::TextButton& b) { confirmThen (b, "FACTORY RESET - KEEP MY THINGS", [] { if (SettingsView::hooks.factoryReset) SettingsView::hooks.factoryReset (false); }); });
+            row1->add ("FACTORY RESET - REMOVE ALL", [this] (juce::TextButton& b) { confirmThen (b, "FACTORY RESET - REMOVE ALL", [] { if (SettingsView::hooks.factoryReset) SettingsView::hooks.factoryReset (true); }); });
+            owned.add (row1);
+            add (row1, 30, {});
+            auto* note = new NoteLine ("Factory reset restarts Centrifuge. KEEP MY THINGS resets settings, button and deck colours, sizes and layout, "
+                                       "and keeps your palettes, phrase names, keys and controller mapping. REMOVE ALL removes those too. "
+                                       "Neither ever touches the library (tracks, cues, grids, playlists, tags, stems).");
+            owned.add (note);
+            add (note, 34, {});
+            auto* row2 = new ButtonRow();
+            row2->add ("EXPORT SETTINGS...", [] (juce::TextButton&) { if (SettingsView::hooks.exportSettings) SettingsView::hooks.exportSettings (1); });
+            row2->add ("EXPORT PALETTES, PHRASES, KEYS...", [] (juce::TextButton&) { if (SettingsView::hooks.exportSettings) SettingsView::hooks.exportSettings (2); });
+            row2->add ("EXPORT EVERYTHING (NOT THE LIBRARY)...", [] (juce::TextButton&) { if (SettingsView::hooks.exportSettings) SettingsView::hooks.exportSettings (3); });
+            row2->add ("IMPORT...", [] (juce::TextButton&) { if (SettingsView::hooks.importSettings) SettingsView::hooks.importSettings(); });
+            owned.add (row2);
+            add (row2, 30, {});
+        }
+
+        addSection ("GOOGLE DRIVE BACKUP");
+        {
+            auto* help = new NoteLine ("Backs up the library, settings and your things to a \"Centrifuge Backups\" folder in your Google Drive. "
+                                       "Google needs your own (free) OAuth client: console.cloud.google.com > new project > APIs & Services > "
+                                       "enable \"Google Drive API\" > OAuth consent screen (External, add yourself as a test user) > "
+                                       "Credentials > Create credentials > OAuth client ID > Desktop app. Paste its ID and secret here, then SIGN IN.");
+            owned.add (help);
+            add (help, 50, {});
+            add (&driveId, 28, "Client ID");
+            driveId.setText (settings.driveClientId, false);
+            driveId.onTextChange = [this] { settings.driveClientId = driveId.getText().trim(); settings.save(); };
+            add (&driveSecret, 28, "Client secret");
+            driveSecret.setPasswordCharacter ((juce::juce_wchar) 0x2022);
+            driveSecret.setText (settings.driveClientSecret, false);
+            driveSecret.onTextChange = [this] { settings.driveClientSecret = driveSecret.getText().trim(); settings.save(); };
+            auto* row = new ButtonRow();
+            row->add (settings.driveRefreshToken.isNotEmpty() ? "SIGN IN AGAIN" : "SIGN IN WITH GOOGLE", [] (juce::TextButton&) { if (SettingsView::hooks.driveSignIn) SettingsView::hooks.driveSignIn(); });
+            row->add ("BACK UP NOW", [] (juce::TextButton&) { if (SettingsView::hooks.driveBackupNow) SettingsView::hooks.driveBackupNow(); });
+            row->add ("SIGN OUT", [] (juce::TextButton&) { if (SettingsView::hooks.driveSignOut) SettingsView::hooks.driveSignOut(); });
+            owned.add (row);
+            add (row, 30, {});
+            auto* status = new NoteLine ({});
+            status->live = [] { return SettingsView::hooks.driveStatus ? SettingsView::hooks.driveStatus() : juce::String(); };
+            owned.add (status);
+            add (status, 22, {});
+            add (&driveAuto, 28, {});
+            driveAuto.setButtonText ("Back up automatically");
+            driveAuto.setToggleState (settings.driveAuto, juce::dontSendNotification);
+            driveAuto.onClick = [this] { settings.driveAuto = driveAuto.getToggleState(); settings.save(); };
+            add (&driveEvery, 28, "Every (hours)");
+            setupSlider (driveEvery, 1.0, 168.0, 1.0, settings.driveEveryHours);
+            driveEvery.onValueChange = [this] { settings.driveEveryHours = (int) driveEvery.getValue(); settings.save(); };
+            add (&driveKeep, 28, "Keep the newest");
+            setupSlider (driveKeep, 1.0, 60.0, 1.0, settings.driveKeep);
+            driveKeep.onValueChange = [this] { settings.driveKeep = (int) driveKeep.getValue(); settings.save(); };
+        }
+
         addSection ("AUDIO OUTPUT");
         add (&deviceSelector, 300, {});
         add (&deck1Out, 28, "Deck 1 plays on");
@@ -632,8 +733,35 @@ public:
         return Theme::accent;
     }
 
+    juce::Rectangle<int> resetRectFor (const Row& row) const
+    {
+        const int right = row.labelBounds.getX() + juce::jmin (816, getWidth());
+        return { right - 150, row.labelBounds.getY(), 150, row.labelBounds.getHeight() };
+    }
+
     void mouseDown (const juce::MouseEvent& e) override
     {
+        // a section's RESET TO DEFAULT (twice: the first click asks)
+        for (auto& row : rows)
+            if (row.comp == nullptr && sectionReset (row.label) && resetRectFor (row).contains (e.getPosition()))
+            {
+                if (confirmingReset != row.label)
+                {
+                    confirmingReset = row.label;
+                    repaint();
+                    juce::Component::SafePointer<Content> safe (this);
+                    const auto label = row.label;
+                    juce::Timer::callAfterDelay (4000, [safe, label] { if (safe != nullptr && safe->confirmingReset == label) { safe->confirmingReset = {}; safe->repaint(); } });
+                    return;
+                }
+                confirmingReset = {};
+                AppSettings defaults;
+                sectionReset (row.label) (settings, defaults);
+                settings.save();
+                if (onChanged) onChanged();
+                if (requestRebuild) requestRebuild();
+                return;
+            }
         // click a section's title to fold it away / open it
         for (auto& row : rows)
             if (row.comp == nullptr && row.labelBounds.expanded (0, 6).contains (e.getPosition()))
@@ -671,6 +799,14 @@ public:
                 g.setColour (col);
                 g.fillPath (tri);
                 psyched::paintTitle (g, row.label, lb, juce::Justification::centredLeft, col, 11.0f);
+                // reset this section to how it comes (click twice)
+                if (sectionReset (row.label))
+                {
+                    auto rr = resetRectFor (row);
+                    const bool sure = confirmingReset == row.label;
+                    psyched::paintLabel (g, sure ? "SURE? CLICK AGAIN" : "RESET TO DEFAULT", rr.toFloat(), juce::Justification::centredRight,
+                                         sure ? Theme::warn : Theme::textFaint, 9.5f);
+                }
                 const bool major = row.label.startsWith ("PREP") || row.label.startsWith ("PLAY");
                 g.setColour (major ? col.withAlpha (0.7f) : Theme::line);
                 g.fillRect (row.labelBounds.getX(), row.labelBounds.getBottom(), juce::jmin (816, getWidth()), major ? 2 : 1);
@@ -686,7 +822,6 @@ public:
     }
 
 private:
-    struct Row { juce::Component* comp; int height; juce::String label; juce::Rectangle<int> labelBounds; };
 
     // The Stems page shows only the STEMS section; the Settings page everything else.
     bool stemsOnly = false;
@@ -905,6 +1040,45 @@ private:
     std::array<VinylRow, 2> vinyl;
     juce::ToggleButton throwOn, autoGain, autoMaster;
     juce::Slider throwSpeed, markerSize, longPress, xzLead;
+    juce::OwnedArray<juce::Component> owned;
+    juce::TextEditor driveId, driveSecret;
+    juce::ToggleButton driveAuto;
+    juce::Slider driveEvery, driveKeep;
+    juce::String confirmingReset;   // a section whose RESET was clicked once (click again to do it)
+public:
+    std::function<void()> requestRebuild;
+private:
+    /** Two clicks to do it: the first turns the button into "SURE? CLICK AGAIN" for a few seconds. */
+    void confirmThen (juce::TextButton& b, const juce::String& text, std::function<void()> fn)
+    {
+        if (b.getButtonText().startsWith ("SURE?")) { b.setButtonText (text); fn(); return; }
+        b.setButtonText ("SURE? CLICK AGAIN");
+        juce::Component::SafePointer<juce::TextButton> safe (&b);
+        juce::Timer::callAfterDelay (4000, [safe, text] { if (safe != nullptr) safe->setButtonText (text); });
+    }
+    /** Each section's settings back to how they come (sections with nothing of their own to reset: none). */
+    static std::function<void (AppSettings&, const AppSettings&)> sectionReset (const juce::String& title)
+    {
+        #define R(f) s.f = d.f;
+        if (title == "AUDIO OUTPUT") return [] (AppSettings& s, const AppSettings& d) { R(deckOutputs) R(previewOutput) R(sumToMaster) R(bufferSize) };
+        if (title == "LIBRARY") return [] (AppSettings& s, const AppSettings& d) { R(camelotKeys) R(analysisRange) };
+        if (title == "PLAY DECKS - WAVEFORMS") return [] (AppSettings& s, const AppSettings& d)
+            { R(artistFirst) R(laneStyle) R(laneShape) R(overviewStyle) R(overviewShape) R(singleColour) R(singleFollowsDeck) R(editView)
+              R(phraseBarsOn) R(phraseTintOn) R(phraseWaveOn) R(markerScale) R(playheadPosition) R(playOverviewH) R(deckPanelHeight) };
+        if (title == "BROWSER") return [] (AppSettings& s, const AppSettings& d) { R(previewStyle) R(previewShape) R(previewColour) R(historySeconds) };
+        if (title == "RECORD") return [] (AppSettings& s, const AppSettings& d) { R(recordFormat) R(recordSource) R(recordArmed) R(recordCue) R(recordSplit) };
+        if (title == "PREP - WAVEFORMS") return [] (AppSettings& s, const AppSettings& d)
+            { R(prepLaneStyle) R(prepLaneShape) R(prepOverviewStyle) R(prepOverviewShape) R(deckColours) R(prepOverviewH) };
+        if (title == "STEM COLOURS AND LAYERS") return [] (AppSettings& s, const AppSettings& d) { R(stemColours) R(stemLayerOrder) R(stemOpacity) R(stemOffFade) };
+        if (title == "CONTROLLER") return [] (AppSettings& s, const AppSettings& d) { R(quantize) R(hotCuePadColours) R(jogDisplay) R(longPressSec) };
+        if (title == "STREAMING TO THE XDJ-XZ SCREEN") return [] (AppSettings& s, const AppSettings& d) { R(xzScreen) R(xzScreenLeadMs) R(xzNeedleLock) };
+        if (title == "VINYL") return [] (AppSettings& s, const AppSettings& d)
+            { R(brakeOn) R(startOn) R(brakeSec) R(startSec) R(releaseSec) R(brakeBeats) R(throwOn) R(throwSpeed) R(autoGain) R(autoMaster) };
+        if (title == "STEMS") return [] (AppSettings& s, const AppSettings& d) { R(stemsLossless) R(stemsMp3) R(stemsOgg320) R(stemQualityOnLoad) R(stemQualityBatch) };
+        if (title == "GOOGLE DRIVE BACKUP") return [] (AppSettings& s, const AppSettings& d) { R(driveAuto) R(driveEveryHours) R(driveKeep) };
+        #undef R
+        return {};
+    }
     juce::ToggleButton phraseBars, phraseTintOn, phraseWaveOn;
     juce::ComboBox stemFormat;
     juce::TextButton locateLame;
@@ -923,8 +1097,10 @@ private:
 };
 
 SettingsView::SettingsView (AppSettings& s, AudioEngine& e, std::function<void()> changed, std::function<void()> reload, bool stemsOnly)
+    : settingsRef (s), engineRef (e), changedFn (changed), reloadFn (reload), stemsOnlyPage (stemsOnly)
 {
     content = std::make_unique<Content> (s, e, std::move (changed), std::move (reload), stemsOnly);
+    content->requestRebuild = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<SettingsView> (this)] { if (safe) safe->rebuild(); }); };
     viewport.setViewedComponent (content.get(), false);
     viewport.setScrollBarsShown (true, false);
     addAndMakeVisible (viewport);
@@ -941,6 +1117,17 @@ void SettingsView::showSection (const juce::String& title)
 }
 
 void SettingsView::paint (juce::Graphics&) {}
+
+void SettingsView::rebuild()
+{
+    const auto pos = viewport.getViewPosition();
+    viewport.setViewedComponent (nullptr, false);
+    content = std::make_unique<Content> (settingsRef, engineRef, changedFn, reloadFn, stemsOnlyPage);
+    content->requestRebuild = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<SettingsView> (this)] { if (safe) safe->rebuild(); }); };
+    viewport.setViewedComponent (content.get(), false);
+    resized();
+    viewport.setViewPosition (pos);
+}
 
 int SettingsView::preferredHeight() const
 {
