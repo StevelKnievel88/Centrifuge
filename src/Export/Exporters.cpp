@@ -331,7 +331,7 @@ bool exportToUsb (const juce::File& root, const std::vector<ExportItem>& items, 
     {
         std::atomic<int> next { 0 }, finished { 0 };
         std::atomic<bool> cancelled { false }, failedAny { false };
-        juce::CriticalSection errLock;
+        juce::CriticalSection errLock, dirLock;
         juce::String firstError;
         const int workers = juce::jlimit (2, 6, juce::SystemStats::getNumCpus());   // (each decode can hold a whole track in memory)
         juce::ThreadPool pool (workers);
@@ -351,7 +351,11 @@ bool exportToUsb (const juce::File& root, const std::vector<ExportItem>& items, 
                     const auto artistDir = safeName (t.artist, "UnknownArtist");
                     const auto albumDir = safeName (t.album, "UnknownAlbum");
                     pr.dest = root.getChildFile ("Contents").getChildFile (artistDir).getChildFile (albumDir).getChildFile (t.file.getFileName());
-                    pr.dest.getParentDirectory().createDirectory();
+                    {
+                        // (folders made one at a time: two tracks making the same folder at once can trip each other up)
+                        const juce::ScopedLock sl (dirLock);
+                        pr.dest.getParentDirectory().createDirectory();
+                    }
                     if (! pr.dest.existsAsFile() || pr.dest.getSize() != t.file.getSize())
                     {
                         if (! t.file.copyFileTo (pr.dest))
@@ -380,6 +384,10 @@ bool exportToUsb (const juce::File& root, const std::vector<ExportItem>& items, 
                             in.generatedWave = WaveformData::fromAudio (*audio);
                     }
                     juce::String anlzError;
+                    {
+                        const juce::ScopedLock sl (dirLock);
+                        root.getChildFile (pr.anlzRel.substring (1)).getParentDirectory().createDirectory();
+                    }
                     if (! AnlzWriter::write (root.getChildFile (pr.anlzRel.substring (1)), in, anlzError))
                     {
                         const juce::ScopedLock sl (errLock);
