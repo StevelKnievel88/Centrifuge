@@ -573,7 +573,8 @@ static int runCommandLine (const juce::StringArray& args)
         // STREAMING tracks onto downloaded copies of the same tracks already analysed in Centrifuge. The timing
         // offset between the stream and the download is found by sliding rekordbox's stored waveform against the
         // download's audio. Without --apply it only writes a report; with --apply it backs up library.db first.
-        //   Centrifuge.exe --rb-transfer [--apply] [--db "path\to\master.db"]
+        //   Centrifuge.exe --rb-transfer [--apply] [--playlist "name"] [--db "path\to\master.db"]
+        // --playlist: only that rekordbox playlist's tracks (streaming or not); without it, every streaming track
         const bool apply = args.contains ("--apply");
         // ---- timing: rekordbox's 150-per-second waveform against the download's -----------------------------------
         auto rbEnvelope = [] (const AnlzWaveforms& w)
@@ -707,6 +708,36 @@ static int runCommandLine (const juce::StringArray& args)
         CentrifugeLibrary lib (libFile);
         if (! lib.isOpen()) { out ("Couldn't open Centrifuge's library: " + lib.getError()); return finish (1); }
 
+        // ---- which rekordbox tracks: one playlist, or every streaming track ----------------------------------------
+        const auto playlistName = argAfter ("--playlist").unquoted().trim();
+        std::set<int> wanted;
+        if (playlistName.isNotEmpty())
+        {
+            juce::StringArray all;
+            std::function<void (const PlaylistNode&, const juce::String&)> walk = [&] (const PlaylistNode& n, const juce::String& path)
+            {
+                for (auto& c : n.children)
+                {
+                    const auto p = path.isEmpty() ? c.name : path + " / " + c.name;
+                    if (! c.isFolder)
+                    {
+                        all.add (p);
+                        if (c.name.equalsIgnoreCase (playlistName) || p.equalsIgnoreCase (playlistName))
+                            for (int ti : c.trackIndices) wanted.insert (ti);
+                    }
+                    walk (c, p);
+                }
+            };
+            walk (rb->playlists, {});
+            if (wanted.empty())
+            {
+                out ("No rekordbox playlist called \"" + playlistName + "\" (or it's empty). Your playlists:");
+                for (auto& p : all) out ("  " + p);
+                return finish (1);
+            }
+            out ("Playlist \"" + playlistName + "\": " + juce::String ((int) wanted.size()) + " tracks");
+        }
+
         // ---- matching ------------------------------------------------------------------------------------------
         auto norm = [] (juce::String s)
         {
@@ -743,7 +774,8 @@ static int runCommandLine (const juce::StringArray& args)
         for (int i = 0; i < (int) rb->tracks.size(); ++i)
         {
             const auto& r = rb->tracks[(size_t) i];
-            if (r.file.existsAsFile() || r.anlzBase == juce::File()) continue;   // only streaming tracks (no local file)
+            if (r.anlzBase == juce::File()) continue;
+            if (playlistName.isNotEmpty() ? wanted.count (i) == 0 : r.file.existsAsFile()) continue;   // the playlist, or only streaming tracks
             ++streaming;
             const auto rt = norm (r.title); const auto ra = artistsOf (r.artist);
             std::vector<Cand> c;
@@ -783,7 +815,7 @@ static int runCommandLine (const juce::StringArray& args)
         }
 
         out (juce::String (apply ? "APPLYING" : "DRY RUN (nothing changed - run with --apply to copy)") + ": "
-             + juce::String (streaming) + " streaming tracks in rekordbox, " + juce::String ((int) matches.size()) + " matched to downloads, "
+             + juce::String (streaming) + (playlistName.isNotEmpty() ? " tracks from the playlist, " : " streaming tracks in rekordbox, ") + juce::String ((int) matches.size()) + " matched to downloads, "
              + juce::String (ambiguous) + " unsure, " + juce::String (noMatch) + " not found");
         out ({});
         out ("status  offset ms  match  cues  len diff   rekordbox track  ->  download");
