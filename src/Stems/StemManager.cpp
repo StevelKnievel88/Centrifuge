@@ -63,6 +63,14 @@ StemAudio::Ptr StemManager::loadCachedStems (const TrackInfo& info, const TrackA
     return hasCachedStems (info) ? readCache (info, audio) : StemAudio::Ptr();
 }
 
+juce::String StemManager::cachedFormat (const TrackInfo& info) const
+{
+    const auto dir = cacheFolderFor (info);
+    for (auto* ext : { "ogg", "flac", "mp3" })
+        if (dir.getChildFile (juce::String (cacheNames[0]) + "." + ext).existsAsFile()) return juce::String (ext).toUpperCase();
+    return {};
+}
+
 int StemManager::cachedQuality (const TrackInfo& info) const
 {
     if (! hasCachedStems (info)) return -1;

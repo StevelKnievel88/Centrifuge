@@ -50,6 +50,8 @@ public:
     /** Reads finished stems from the cache for a decoded track (any thread). Null if there are none. */
     StemAudio::Ptr loadCachedStems (const TrackInfo& info, const TrackAudio& audio);
     /** Quality level of the cached stems (-1 = none). */
+    /** The cached stems' file type: "OGG", "FLAC" or "MP3" (empty: none). */
+    juce::String cachedFormat (const TrackInfo& info) const;
     int cachedQuality (const TrackInfo& info) const;
     /** The highest level up to `q` whose models are installed. */
     StemQuality achievable (StemQuality q) const;

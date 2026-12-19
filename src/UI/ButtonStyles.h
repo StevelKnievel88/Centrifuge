@@ -140,11 +140,17 @@ inline void paintChipState (juce::Graphics& g, juce::Rectangle<float> r, const j
     g.drawRect (r.reduced (0.5f), 1.0f);
     if (text.isNotEmpty())
     {
-        g.setFont (psyched::Fonts::chip (juce::jlimit (9.0f, 12.0f, r.getHeight() * 0.38f)));
+        {
+            // a size up for reading; it steps down (not below 9) when the text is too wide for the button
+            float fh = juce::jlimit (10.5f, 13.5f, r.getHeight() * 0.48f);
+            const auto shown = text[0] == 0x01 ? text.substring (1) : text.toUpperCase();
+            while (fh > 9.0f && psyched::Fonts::chip (fh).getStringWidthFloat (shown) > r.getWidth() - 10.0f) fh -= 0.5f;
+            g.setFont (psyched::Fonts::chip (fh));
+        }   // (a size up: easier to read)
         g.setColour ((has (ButtonStyle::text) ? s->get (st, ButtonStyle::text) : lookOn ? lit : psyched::Colours::chipInk).withMultipliedAlpha (a));
         // (text starting with keepCase stays as it is: keys, where "Gm" and "GM" differ)
         const bool keep = text[0] == keepCase;
-        g.drawFittedText (keep ? text.substring (1) : text.toUpperCase(), r.reduced (6.0f, 1.0f).toNearestInt(), juce::Justification::centred, 1, 0.8f);
+        g.drawFittedText (keep ? text.substring (1) : text.toUpperCase(), r.reduced (6.0f, 1.0f).toNearestInt(), juce::Justification::centred, 1, 0.7f);
     }
 }
 

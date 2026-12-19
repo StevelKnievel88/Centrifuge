@@ -127,7 +127,8 @@ juce::Image renderWaveformStrip (const WaveformData& w, double firstEntry, doubl
     juce::Image::BitmapData bd (img, juce::Image::BitmapData::writeOnly);
     const Geometry geo (height, o.shape, o.overview);
     const ColumnMap cm { o, n };
-    const bool single = ! o.tint.isTransparent();
+    const bool singleBase = ! o.tint.isTransparent();
+    const auto baseTint = o.tint;
 
     const auto cLow = px (WaveColours::low), cMid = px (WaveColours::mid), cBoth = px (WaveColours::lowAndMid), cHigh = px (WaveColours::high);
 
@@ -136,6 +137,12 @@ juce::Image renderWaveformStrip (const WaveformData& w, double firstEntry, doubl
         const auto c = cm.column (firstEntry + x * epp, epp);
         if (! c.valid) continue;
         const float detail = cm.detailFactor (c, w.entriesPerSecond);
+        // the waveform in its phrase's colour (entries are display entries when folded: so are the tint's times)
+        auto tint = baseTint;
+        if (o.phraseTint != nullptr)
+            if (auto pc = o.phraseTint->at ((firstEntry + (x + 0.5) * epp) / juce::jmax (1.0, o.entriesPerSecond)); ! pc.isTransparent()) tint = pc;
+        const bool single = singleBase || tint != baseTint;
+        const auto otint = tint;
 
         if (w.style == WaveformData::Style::threeBand)
         {
@@ -147,9 +154,9 @@ juce::Image renderWaveformStrip (const WaveformData& w, double firstEntry, doubl
                 // furthest (kicks) the peaks are dark around a paler core, and without bass (breakdowns) it's pale.
                 const float hl = lo * geo.maxH, hm = mi * geo.maxH, hhi = hi * geo.maxH;
                 const float hh = juce::jmax (hl, hm, hhi);
-                const auto pale = px (o.tint.interpolatedWith (juce::Colours::white, 0.62f));
-                const auto mid = px (o.tint.interpolatedWith (juce::Colours::white, 0.18f));
-                const auto deep = px (o.tint.withMultipliedSaturation (1.15f).withMultipliedBrightness (0.52f));
+                const auto pale = px (otint.interpolatedWith (juce::Colours::white, 0.62f));
+                const auto mid = px (otint.interpolatedWith (juce::Colours::white, 0.18f));
+                const auto deep = px (otint.withMultipliedSaturation (1.15f).withMultipliedBrightness (0.52f));
                 const auto rr = geo.rows (hh);
                 for (int y = rr.getStart(); y < rr.getEnd(); ++y)
                 {
@@ -191,7 +198,7 @@ juce::Image renderWaveformStrip (const WaveformData& w, double firstEntry, doubl
             }
             auto colour = juce::Colour (col);
             // rekordbox's RGB waveform: red = lows, green = mids, blue = highs
-            if (single) colour = shaded (o.tint, colour.getFloatRed(), colour.getFloatGreen(), colour.getFloatBlue());
+            if (single) colour = shaded (otint, colour.getFloatRed(), colour.getFloatGreen(), colour.getFloatBlue());
             const auto pc = px (colour), pcCore = px (colour.brighter (0.35f));
             const auto rr = geo.rows (hh);
             for (int y = rr.getStart(); y < rr.getEnd(); ++y)

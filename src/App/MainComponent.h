@@ -43,6 +43,7 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
     void skipSplash();
     bool keyPressed (const juce::KeyPress&) override;
+    void performKeyAction (const juce::String& action, bool down);
     bool keyStateChanged (bool isKeyDown) override;
     static double loudnessOf (const TrackAudio& a);
     void applyAutoGain (int deck, LoadedTrack::Ptr t);

@@ -229,6 +229,11 @@ void AppSettings::load()
     boolean ("showBrowser", showBrowser);
     boolean ("statusFolded", statusFolded);
     boolean ("artistFirst", artistFirst);
+    boolean ("phraseBarsOn", phraseBarsOn);
+    num ("playOverviewH", playOverviewH);
+    num ("prepOverviewH", prepOverviewH);
+    boolean ("phraseTintOn", phraseTintOn);
+    boolean ("phraseWaveOn", phraseWaveOn);
     boolean ("autoMaster", autoMaster);
     boolean ("pcRenderGpu", pcRenderGpu);
     boolean ("showFrameTime", showFrameTime);
@@ -382,6 +387,11 @@ void AppSettings::save() const
     o->setProperty ("showBrowser", showBrowser);
     o->setProperty ("statusFolded", statusFolded);
     o->setProperty ("artistFirst", artistFirst);
+    o->setProperty ("phraseBarsOn", phraseBarsOn);
+    o->setProperty ("playOverviewH", (double) playOverviewH);
+    o->setProperty ("prepOverviewH", prepOverviewH);
+    o->setProperty ("phraseTintOn", phraseTintOn);
+    o->setProperty ("phraseWaveOn", phraseWaveOn);
     o->setProperty ("autoMaster", autoMaster);
     o->setProperty ("pcRenderGpu", pcRenderGpu);
     o->setProperty ("waveformScaleCap", waveformScaleCap);

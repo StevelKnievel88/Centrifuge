@@ -802,7 +802,7 @@ void XzScreenView::paintInfo (juce::Graphics& g, int deck, juce::Rectangle<float
 
     // the waveform fits between the bar strip along the top (grid on) and the phrase strip along the bottom
     const float barStrip = 7.0f;   // the bar grid's strip, always shown
-    const float phraseStrip = track->phrases.empty() ? 0.0f : overviewStripHeight (ov.getHeight(), true);
+    const float phraseStrip = ! phraseBarsShown (track->phrases) ? 0.0f : overviewStripHeight (ov.getHeight(), true);
     auto waveArea = ov.withTrimmedTop (barStrip > 0.0f ? barStrip + 1.0f : 0.0f).withTrimmedBottom (phraseStrip > 0.0f ? phraseStrip + 1.0f : 0.0f);
     auto& o = overviews[(size_t) deck];
     const int pw = (int) waveArea.getWidth(), ph = (int) waveArea.getHeight();
@@ -832,8 +832,8 @@ void XzScreenView::paintInfo (juce::Graphics& g, int deck, juce::Rectangle<float
     const float px = ov.getX() + (float) juce::jlimit (0.0, 1.0, fold.reference / dlen) * ov.getWidth();
     g.setColour (juce::Colours::black.withAlpha (0.35f));
     g.fillRect (juce::Rectangle<float> (ov.getX(), ov.getY(), px - ov.getX(), ov.getHeight()));
-    paintOverviewGrid (g, ov, track->grid, len, &fold, track->phrases.empty() ? 0.0f : overviewStripHeight (ov.getHeight(), true), barStrip);
-    paintOverviewMarks (g, ov, TrackMarks::fromDeck (st, track->phrases, track.get()), true, &fold);
+    paintOverviewGrid (g, ov, track->grid, len, &fold, ! phraseBarsShown (track->phrases) ? 0.0f : overviewStripHeight (ov.getHeight(), true), barStrip, &track->phrases);
+    paintOverviewMarks (g, ov, TrackMarks::fromDeck (st, shownPhraseBars (track->phrases), track.get()), true, &fold);
     g.setColour (juce::Colours::white);
     g.fillRect (juce::Rectangle<float> (px - 1.0f, ov.getY(), 2.0f, ov.getHeight()));
 }

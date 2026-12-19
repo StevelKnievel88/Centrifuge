@@ -210,7 +210,7 @@ juce::Rectangle<int> ScrollingWaveforms::deckBounds (int deck) const
 int ScrollingWaveforms::phraseStripHeight (int slot) const
 {
     const auto& tr = decks[(size_t) slot].track;
-    return tr != nullptr && ! tr->phrases.empty() && deckBounds (slot).getHeight() > 60 ? 13 : 0;
+    return PhraseView::get().bars && tr != nullptr && ! tr->phrases.empty() && deckBounds (slot).getHeight() > 60 ? 13 : 0;
 }
 
 juce::Rectangle<int> ScrollingWaveforms::laneArea (int slot) const
@@ -476,7 +476,7 @@ void ScrollingWaveforms::paintLane (juce::Graphics& g, int d, int lane, juce::Re
 
     // Loop region behind the waveform
     const double li = st.loopInSec.load(), lo = st.loopOutSec.load();
-    if (li >= 0.0 && lo > li)
+    if (Deck::isLoopSet (li) && lo > li)
     {
         const bool active = st.loopActive.load();
         const float x0 = juce::jmax ((float) r.getX(), xOf (li)), x1 = juce::jmin ((float) r.getRight(), xOf (lo));
@@ -485,6 +485,16 @@ void ScrollingWaveforms::paintLane (juce::Graphics& g, int d, int lane, juce::Re
             g.setColour ((active ? Theme::accent : Theme::textFaint).withAlpha (active ? 0.22f : 0.12f));
             g.fillRect (x0, (float) wave.getY(), x1 - x0, (float) wave.getHeight());
         }
+    }
+
+    // phrases: a faint tint behind the waveform, and / or the waveform in their colours (Settings > WAVEFORMS)
+    std::shared_ptr<const PhraseTint> phraseTint;
+    const auto& pv = PhraseView::get();
+    if ((pv.tint || pv.wave) && ! dv.track->phrases.empty())
+    {
+        phraseTint = PhraseTint::build (dv.track->phrases, dv.track->audio != nullptr ? dv.track->audio->lengthSeconds() : dv.track->info.durationSec, &fold);
+        if (pv.tint)
+            phraseTint->paintBackground (g, wave.toFloat(), [&] (double disp) { return playX + (float) ((disp - t) * pps); }, 0.2f);
     }
 
     const float px = playX - (float) wave.getX();
@@ -592,8 +602,9 @@ void ScrollingWaveforms::paintLane (juce::Graphics& g, int d, int lane, juce::Re
             o.tint = style == singleColour ? (singleFollowsDeck ? Theme::deckColour (engineDeck (d)) : singleTint) : juce::Colour();
             auto detail = dv.track->detail;
             o.detail = detail.get();
+            if (pv.wave && phraseTint != nullptr) o.phraseTint = phraseTint;
             auto& tc = dv.laneTiles[(size_t) lane];
-            tc.configure (wd.get(), styleKeyFor (style, cfg.shape, o.tint, fold.version), wd->entriesPerSecond,
+            tc.configure (wd.get(), styleKeyFor (style, cfg.shape, o.tint, fold.version) ^ (o.phraseTint != nullptr ? o.phraseTint->hash : 0), wd->entriesPerSecond,
                           displayLen (wd->lengthSeconds()), pps, wave.getHeight(), scale,
                           [wd, detail, o] (double first, double epp, int w, int h) { return renderWaveformStrip (*wd, first, epp, w, h, o); });
             tc.draw (g, wave, t, px);
@@ -686,7 +697,7 @@ void ScrollingWaveforms::paintOverlays (juce::Graphics& g, int d, juce::Rectangl
 
     // Loop borders
     const double li = st.loopInSec.load(), lo = st.loopOutSec.load();
-    if (li >= 0.0 && lo > li)
+    if (Deck::isLoopSet (li) && lo > li)
     {
         g.setColour ((st.loopActive.load() ? Theme::accent : Theme::textFaint).withAlpha (0.9f));
         for (double edge : { li, lo })

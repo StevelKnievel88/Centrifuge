@@ -26,6 +26,10 @@ namespace
         if (n.startsWith ("build"))     return juce::Colour (0xffff9f40);
         if (n.startsWith ("drop"))      return juce::Colour (0xffff3fa0);
         if (n.startsWith ("breakdown")) return juce::Colour (0xff4f7dff);
+        if (n.startsWith ("break"))     return juce::Colour (0xff6f5bff);
+        if (n.startsWith ("pre"))       return juce::Colour (0xff2fd6b5);
+        if (n.startsWith ("instru"))    return juce::Colour (0xffc4e04f);
+        if (n.startsWith ("trim"))      return juce::Colour (0xff6b6680);
         return juce::Colour (0xff8f88a8);
     }
 
@@ -46,6 +50,30 @@ namespace
                 }
             }
             else list = PhrasePresets::factory();
+            // 0.17.17: the standard set of names (colours kept for names already there; your own names kept after them)
+            auto flag = presetFile().getSiblingFile ("phrase-presets-v2.flag");
+            if (! flag.existsAsFile())
+            {
+                std::vector<PhrasePresets::Entry> next;
+                for (auto& f : PhrasePresets::factory())
+                {
+                    auto e = f;
+                    for (auto& old : list) if (old.name.equalsIgnoreCase (f.name)) e.colour = old.colour;
+                    next.push_back (e);
+                }
+                static const char* oldFactory[] = { "Intro", "Verse", "Build", "Drop", "Breakdown", "Chorus", "Bridge", "Outro" };
+                for (auto& old : list)
+                {
+                    bool known = false;
+                    for (auto& e : next) known = known || e.name.equalsIgnoreCase (old.name);
+                    for (auto* o : oldFactory) known = known || old.name.equalsIgnoreCase (o);
+                    if (! known) next.push_back (old);
+                }
+                list = next;
+                save();
+                presetFile().getParentDirectory().createDirectory();
+                flag.replaceWithText ("1");
+            }
         }
         void save()
         {
@@ -68,7 +96,7 @@ namespace
 std::vector<PhrasePresets::Entry> PhrasePresets::factory()
 {
     std::vector<Entry> v;
-    for (auto* n : { "Intro", "Verse", "Build", "Drop", "Breakdown", "Chorus", "Bridge", "Outro" })
+    for (auto* n : { "Intro", "Outro", "Break", "Breakdown", "Verse", "Pre-Chorus", "Chorus", "Bridge", "Instrumental", "Buildup", "Drop", "Trim" })
         v.push_back ({ n, builtInColour (n) });
     return v;
 }

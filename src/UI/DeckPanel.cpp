@@ -57,8 +57,10 @@ void DeckPanel::resized()
     // the overview gives way first, so the transport row keeps at least 30 px
     // (the bar grid's strip comes on top of the overview's own height: the deck is that much taller)
     const float fixed = 6.0f + 8.0f + 26.0f + 6.0f + 22.0f + 6.0f + 30.0f + gridStripH + 1.0f;
-    rowOverview = r.removeFromTop (juce::jlimit (22.0f, 56.0f, juce::jmin ((r.getHeight() - gridStripH - 1.0f) * 0.36f, r.getHeight() - fixed))
-                                   + gridStripH + 1.0f);
+    // (drag the line under the overview to set its height: both decks follow)
+    const float room = juce::jmax (22.0f, r.getHeight() - fixed);
+    const float autoH = juce::jlimit (22.0f, 56.0f, juce::jmin ((r.getHeight() - gridStripH - 1.0f) * 0.36f, r.getHeight() - fixed));
+    rowOverview = r.removeFromTop ((overviewHeightPref > 0.0f ? juce::jlimit (22.0f, room, overviewHeightPref) : autoH) + gridStripH + 1.0f);
     r.removeFromTop (8.0f);
     rowPads = r.removeFromTop (26.0f);
     r.removeFromTop (6.0f);
@@ -366,15 +368,28 @@ void DeckPanel::paint (juce::Graphics& g)
             const int pw = (int) std::lround (r.getWidth() * scale);
             // the waveform sits between the bar strip along the top (grid on) and the phrase strip along the bottom
             const float barStrip = gridStripH;
-            const float phraseStrip = track->phrases.empty() ? 0.0f : overviewStripHeight (r.getHeight());
+            const float phraseStrip = ! phraseBarsShown (track->phrases) ? 0.0f : overviewStripHeight (r.getHeight());
             const auto waveArea = r.withTrimmedTop (barStrip > 0.0f ? barStrip + 1.0f : 0.0f)
                                    .withTrimmedBottom (phraseStrip > 0.0f ? phraseStrip + 1.0f : 0.0f);
             const int phh = (int) std::lround (waveArea.getHeight() * scale);
             updateFold();
-            if (overviewWidth != pw || overview.isNull() || renderedFold != fold.version || overview.getHeight() != juce::jmax (1, phh))
+            // phrases: a tint behind, and / or the waveform in their colours (Settings > WAVEFORMS)
+            const auto& pv = PhraseView::get();
+            std::shared_ptr<const PhraseTint> phraseTint;
+            if ((pv.tint || pv.wave) && ! track->phrases.empty())
+                phraseTint = PhraseTint::build (track->phrases, st.lengthSec.load(), &fold);
+            const juce::int64 phraseKey = (phraseTint != nullptr && pv.wave ? phraseTint->hash : 0) ^ pv.bits();
+            if (phraseTint != nullptr && pv.tint)
+            {
+                const double dl = juce::jmax (0.001, fold.displayLength (st.lengthSec.load()));
+                phraseTint->paintBackground (g, waveArea, [&] (double d) { return r.getX() + (float) (d / dl) * r.getWidth(); }, 0.22f);
+            }
+            if (overviewWidth != pw || overview.isNull() || renderedFold != fold.version || overview.getHeight() != juce::jmax (1, phh)
+                || renderedPhraseKey != phraseKey)
             {
                 overviewWidth = pw;
                 renderedFold = fold.version;
+                renderedPhraseKey = phraseKey;
                 const auto wdStyle = overviewStyle == 2 ? WaveformData::Style::rgb
                                    : overviewStyle == 3 ? WaveformData::Style::blue : WaveformData::Style::threeBand;
                 auto wd = wdStyle == WaveformData::Style::blue ? track->waveformForSingleColour() : track->waveformInStyle (wdStyle);
@@ -384,6 +399,7 @@ void DeckPanel::paint (juce::Graphics& g)
                 o.tint = overviewStyle == 3 ? singleColour : juce::Colour();
                 o.fold = &fold;
                 o.entriesPerSecond = wd->entriesPerSecond;
+                if (pv.wave) o.phraseTint = phraseTint;
                 const double entries = fold.isEmpty() ? (double) wd->size() : fold.displayLength (wd->lengthSeconds()) * wd->entriesPerSecond;
                 overview = renderWaveformStrip (*wd, 0.0, entries / juce::jmax (1, pw), pw, juce::jmax (1, phh), o);
             }
@@ -401,7 +417,7 @@ void DeckPanel::paint (juce::Graphics& g)
                 g.fillRect (juce::Rectangle<float> (r.getX(), r.getY(), px - r.getX(), r.getHeight()));
 
                 const double lpIn = st.loopInSec.load(), lpOut = st.loopOutSec.load(), lpPos = st.positionSec.load();
-                if (st.loopActive.load() && lpIn >= 0 && lpOut > lpIn && lpPos >= lpIn - 0.005 && lpPos <= lpOut + 0.005)
+                if (st.loopActive.load() && Deck::isLoopSet (lpIn) && lpOut > lpIn && lpPos >= lpIn - 0.005 && lpPos <= lpOut + 0.005)
                     paintEngagedLoop (g, r, xOf (lpIn), xOf (lpOut));
 
                 // Skipped sections shaded; then every mark (shared with PREP and the browser preview)
@@ -413,7 +429,7 @@ void DeckPanel::paint (juce::Graphics& g)
                         g.setColour (juce::Colours::black.withAlpha (st.skipsOn.load() ? 0.62f : 0.35f));
                         g.fillRect (juce::Rectangle<float>::leftTopRightBottom (x0, r.getY(), x1, r.getBottom()));
                     }
-                paintOverviewGrid (g, r, track->grid, len, &fold, track->phrases.empty() ? 0.0f : overviewStripHeight (r.getHeight()), gridStripH);
+                paintOverviewGrid (g, r, track->grid, len, &fold, ! phraseBarsShown (track->phrases) ? 0.0f : overviewStripHeight (r.getHeight()), gridStripH, &track->phrases);
                 if (viewWindow)
                 {
                     // the part the scrolling waveform shows
@@ -421,7 +437,7 @@ void DeckPanel::paint (juce::Graphics& g)
                     auto xOfD = [&] (double d) { return r.getX() + (float) (d / dlen) * r.getWidth(); };
                     paintOverviewViewBox (g, r, xOfD (fold.reference - vis * ph), xOfD (fold.reference + vis * (1.0 - ph)), col, ! track->phrases.empty(), gridStripH, 1);
                 }
-                paintOverviewMarks (g, r, TrackMarks::fromDeck (st, track->phrases, track.get()), false, &fold);
+                paintOverviewMarks (g, r, TrackMarks::fromDeck (st, shownPhraseBars (track->phrases), track.get()), false, &fold);
                 if (viewWindow)
                 {
                     const auto [vis, ph] = viewWindow();
@@ -524,90 +540,93 @@ void DeckPanel::paint (juce::Graphics& g)
         }
     }
 
-    // --- Beat jump: 1 beat, 1 bar, 2 bars, 4 bars, back and forward ----------------
+    // --- Jump row: beat jumps | loop | previous / next marker | notes --------------------------
+    auto triButton = [&g] (juce::Rectangle<float> b, bool left, juce::Colour c, bool held)
+    {
+        // shaped like the beat jump buttons: an outlined triangle, the shape gives the direction
+        auto t = b.reduced (2.0f, 1.0f);
+        juce::Path tri;
+        if (left) tri.addTriangle (t.getRight(), t.getY(), t.getRight(), t.getBottom(), t.getX(), t.getCentreY());
+        else      tri.addTriangle (t.getX(), t.getY(), t.getX(), t.getBottom(), t.getRight(), t.getCentreY());
+        g.setColour (c.withAlpha (held ? 0.7f : 0.28f));
+        g.fillPath (tri);
+        g.setColour (c);
+        g.strokePath (tri, juce::PathStrokeType (1.2f));
+    };
     {
         auto r = rowJump;
-        const auto p = juce::String ("d") + juce::String (deck + 1) + ".beatjump.";
+        const auto pp = juce::String ("d") + juce::String (deck + 1) + ".";
+        const auto p = pp + "beatjump.";
         psyched::paintLabel (g, "Jump", r.removeFromLeft (36.0f), juce::Justification::centredLeft);
         static const int slotIds[4] = { 1, 4, 8, 16 };   // the actions keep their first sizes as names (mappings stay put)
-        // each size sits tight between its buttons; the rest of the row shows notes
-        const float gw = juce::jlimit (78.0f, 104.0f, (r.getWidth() * 0.55f - 3 * 8.0f) / 4.0f);
-        {
-            // previous / next marker (hot cues and locators), when stopped
-            auto rest = r.withTrimmedLeft (4 * gw + 3 * 8.0f + 14.0f);
-            paintSectionDivider (g, rest.getX() - 7.0f, rest);
-            auto prev = rest.removeFromLeft (24.0f);
-            psyched::paintLabel (g, "Marker", rest.removeFromLeft (50.0f), juce::Justification::centred, Theme::textDim, 9.5f);
-            auto next = rest.removeFromLeft (24.0f);
-            rest.removeFromLeft (14.0f);
-            paintSectionDivider (g, rest.getX() - 7.0f, rest);
-            const bool canCall = loaded && ! st.playing.load();
-            const auto mc = canCall ? Theme::bad : Theme::textFaint;
-            iconChip (g, prev, false, mc, [prev, canCall] (juce::Graphics& gg, juce::Colour ic) { paintMarkerNavIcon (gg, prev, -1, canCall ? ic : Theme::textFaint); });
-            iconChip (g, next, false, mc, [next, canCall] (juce::Graphics& gg, juce::Colour ic) { paintMarkerNavIcon (gg, next, 1, canCall ? ic : Theme::textFaint); });
-            const auto pp = juce::String ("d") + juce::String (deck + 1) + ".";
-            regions.push_back ({ prev, pp + "callprev", 0 });
-            regions.push_back ({ next, pp + "callnext", 0 });
-
-            // track skip (previous / next track in the list), search (fast through the track while held)
-            auto icon = [&g] (juce::Rectangle<float> b, int dir, bool bar, bool lit, juce::Colour c)
-            {
-                auto t = b.reduced (b.getWidth() * 0.22f, b.getHeight() * 0.28f);
-                const float w = t.getWidth() / (bar ? 2.6f : 2.0f);
-                juce::Path p;
-                for (int k = 0; k < 2; ++k)
-                {
-                    const float x0 = dir > 0 ? t.getX() + k * w : t.getRight() - k * w;
-                    p.addTriangle (x0, t.getY(), x0, t.getBottom(), x0 + dir * w, t.getCentreY());
-                }
-                if (bar) p.addRectangle (dir > 0 ? juce::Rectangle<float> (t.getRight() - 1.6f, t.getY(), 1.6f, t.getHeight())
-                                                 : juce::Rectangle<float> (t.getX(), t.getY(), 1.6f, t.getHeight()));
-                iconChip (g, b, lit, c, [p] (juce::Graphics& gg, juce::Colour ic) { gg.setColour (ic); gg.fillPath (p); });
-            };
-            auto tPrev = rest.removeFromLeft (24.0f); rest.removeFromLeft (2.0f);
-            auto tNext = rest.removeFromLeft (24.0f); rest.removeFromLeft (6.0f);
-            auto sBack = rest.removeFromLeft (24.0f); rest.removeFromLeft (2.0f);
-            auto sFwd = rest.removeFromLeft (24.0f); rest.removeFromLeft (6.0f);
-            icon (tPrev, -1, true, false, Theme::text);
-            icon (tNext, 1, true, false, Theme::text);
-            icon (sBack, -1, false, st.searchDir.load() < 0, Theme::sync);
-            icon (sFwd, 1, false, st.searchDir.load() > 0, Theme::sync);
-            regions.push_back ({ tPrev, pp + "track.prev", 0 });
-            regions.push_back ({ tNext, pp + "track.next", 0 });
-            regions.push_back ({ sBack, pp + "search.back", 0 });
-            regions.push_back ({ sFwd, pp + "search.fwd", 0 });
-            paintNotesBox (g, rest);
-        }
+        // the jumps get what the loop, marker and a short notes box leave
+        const float gw = juce::jlimit (70.0f, 110.0f, (r.getWidth() - (14.0f + 176.0f + 14.0f + 96.0f + 14.0f + 70.0f) - 3 * 8.0f) / 4.0f);
         for (int k = 0; k < 4; ++k)
         {
             auto grp = r.removeFromLeft (gw);
             if (k < 3) r.removeFromLeft (8.0f);
-            auto back = grp.removeFromLeft (22.0f);
-            auto fwd = grp.removeFromRight (22.0f);
+            auto back = grp.removeFromLeft (18.0f);
+            auto fwd = grp.removeFromRight (18.0f);
             const auto slotCol = router.getJumpSlotColour (deck, k) != 0 ? juce::Colour (router.getJumpSlotColour (deck, k)) : Theme::sync;
-            // triangles: the shape gives the direction
-            for (auto [b, left] : { std::pair<juce::Rectangle<float>, bool> { back, true }, { fwd, false } })
-            {
-                auto t = b.reduced (2.0f, 1.0f);
-                juce::Path tri;
-                if (left) tri.addTriangle (t.getRight(), t.getY(), t.getRight(), t.getBottom(), t.getX(), t.getCentreY());
-                else      tri.addTriangle (t.getX(), t.getY(), t.getX(), t.getBottom(), t.getRight(), t.getCentreY());
-                g.setColour (slotCol.withAlpha (0.28f));
-                g.fillPath (tri);
-                g.setColour (slotCol);
-                g.strokePath (tri, juce::PathStrokeType (1.2f));
-            }
+            triButton (back, true, slotCol, false);
+            triButton (fwd, false, slotCol, false);
             // the size in a box: click to change it, right-click for the box's colours (right-click an arrow: the
             // arrows' colour, which the pads they're mapped to follow)
-            auto box = grp.reduced (3.0f, 0.0f);
+            auto box = grp.reduced (2.0f, 0.0f);
             chip (g, box, jumpSizeText (router.getJumpSlotBeats (deck, k)), router.getJumpSlotColour (deck, k) != 0, slotCol);
             regions.push_back ({ back, p + "back." + juce::String (slotIds[k]), 0 });
             regions.push_back ({ fwd, p + "fwd." + juce::String (slotIds[k]), 0 });
             regions.push_back ({ box, "jumpslot." + juce::String (k), 11 });
         }
+
+        // Loop: [<] halves the size (and a running loop), [size] sets / removes the loop, [>] doubles; IN, OUT, RELOOP / EXIT
+        r.removeFromLeft (14.0f);
+        paintSectionDivider (g, r.getX() - 7.0f, r);
+        {
+            const double lb = router.getLoopBeats (deck);
+            const auto sizeText = lb >= 1.0 ? juce::String ((int) std::lround (lb)) : "1/" + juce::String ((int) std::lround (1.0 / lb));
+            auto lessBtn = r.removeFromLeft (22.0f);
+            auto sizeBtn = r.removeFromLeft (44.0f).reduced (1.0f, 0.0f);
+            auto moreBtn = r.removeFromLeft (22.0f);
+            chip (g, lessBtn, "<", false, Theme::accent);
+            chip (g, sizeBtn, sizeText, st.loopActive.load(), Theme::accent);
+            chip (g, moreBtn, ">", false, Theme::accent);
+            regions.push_back ({ lessBtn, pp + "loopsize.halve", 0 });
+            regions.push_back ({ sizeBtn, pp + "loop.toggle", 0 });
+            regions.push_back ({ moreBtn, pp + "loopsize.double", 0 });
+            r.removeFromLeft (4.0f);
+            auto inBtn = r.removeFromLeft (26.0f);
+            auto outBtn = r.removeFromLeft (32.0f).reduced (1.0f, 0.0f);
+            auto reBtn = r.removeFromLeft (26.0f);
+            const bool hasLoop = Deck::isLoopSet (st.loopInSec.load()) && st.loopOutSec.load() > st.loopInSec.load();
+            chip (g, inBtn, "IN", Deck::isLoopSet (st.loopInSec.load()) && ! hasLoop, Theme::accent);
+            chip (g, outBtn, "OUT", st.loopActive.load(), Theme::accent);
+            chip (g, reBtn, "RE", hasLoop && st.loopActive.load(), Theme::accent);
+            regions.push_back ({ inBtn, pp + "loop.in", 0 });
+            regions.push_back ({ outBtn, pp + "loop.out", 0 });
+            regions.push_back ({ reBtn, pp + "loop.reloop", 0 });
+        }
+
+        // previous / next marker (hot cues and locators), when stopped
+        r.removeFromLeft (14.0f);
+        paintSectionDivider (g, r.getX() - 7.0f, r);
+        {
+            const bool canCall = loaded && ! st.playing.load();
+            const auto mc = canCall ? Theme::bad : Theme::textFaint;
+            auto prev = r.removeFromLeft (22.0f);
+            psyched::paintLabel (g, "Marker", r.removeFromLeft (52.0f), juce::Justification::centred, Theme::textDim, 10.5f);
+            auto next = r.removeFromLeft (22.0f);
+            triButton (prev, true, mc, heldAction == pp + "callprev");
+            triButton (next, false, mc, heldAction == pp + "callnext");
+            regions.push_back ({ prev, pp + "callprev", 0 });
+            regions.push_back ({ next, pp + "callnext", 0 });
+        }
+        r.removeFromLeft (14.0f);
+        paintSectionDivider (g, r.getX() - 7.0f, r);
+        paintNotesBox (g, r);
     }
 
-    // --- Transport + stems -------------------------------------------------------
+    // --- Transport + stems: CUE PLAY | track skip, search | stem control switch, resonance, stems -----------
     {
         auto r = rowControls;
         const auto p = juce::String ("d") + juce::String (deck + 1) + ".";
@@ -636,40 +655,48 @@ void DeckPanel::paint (juce::Graphics& g)
         }
         regions.push_back ({ play, p + "play", 0 });
 
-        // Loop: [<] halves the size (and a running loop), [size] sets / removes the loop, [>] doubles
+        // track skip (previous / next track in the list), search (fast through the track while held)
         r.removeFromLeft (14.0f);
         paintSectionDivider (g, r.getX() - 7.0f, r);
         {
-            const double lb = router.getLoopBeats (deck);
-            const auto sizeText = lb >= 1.0 ? juce::String ((int) std::lround (lb)) : "1/" + juce::String ((int) std::lround (1.0 / lb));
-            auto lessBtn = vfit (r.removeFromLeft (22.0f));
-            auto sizeBtn = vfit (r.removeFromLeft (44.0f)).reduced (1.0f, 0.0f);
-            auto moreBtn = vfit (r.removeFromLeft (22.0f));
-            chip (g, lessBtn, "<", false, Theme::accent);
-            chip (g, sizeBtn, sizeText, st.loopActive.load(), Theme::accent);
-            chip (g, moreBtn, ">", false, Theme::accent);
-            regions.push_back ({ lessBtn, p + "loopsize.halve", 0 });
-            regions.push_back ({ sizeBtn, p + "loop.toggle", 0 });
-            regions.push_back ({ moreBtn, p + "loopsize.double", 0 });
-            // manual loop: IN, OUT, RELOOP / EXIT
-            r.removeFromLeft (4.0f);
-            auto inBtn = vfit (r.removeFromLeft (26.0f));
-            auto outBtn = vfit (r.removeFromLeft (32.0f)).reduced (1.0f, 0.0f);
-            auto reBtn = vfit (r.removeFromLeft (26.0f));
-            const bool hasLoop = st.loopInSec.load() >= 0.0 && st.loopOutSec.load() > st.loopInSec.load();
-            chip (g, inBtn, "IN", st.loopInSec.load() >= 0.0 && ! hasLoop, Theme::accent);
-            chip (g, outBtn, "OUT", st.loopActive.load(), Theme::accent);
-            chip (g, reBtn, "RE", hasLoop && st.loopActive.load(), Theme::accent);
-            regions.push_back ({ inBtn, p + "loop.in", 0 });
-            regions.push_back ({ outBtn, p + "loop.out", 0 });
-            regions.push_back ({ reBtn, p + "loop.reloop", 0 });
+            auto icon = [this, &g] (juce::Rectangle<float> b, int dir, bool bar, bool lit, juce::Colour c)
+            {
+                auto t = b.reduced (b.getWidth() * 0.22f, b.getHeight() * 0.28f);
+                const float w = t.getWidth() / (bar ? 2.6f : 2.0f);
+                juce::Path pth;
+                for (int k = 0; k < 2; ++k)
+                {
+                    const float x0 = dir > 0 ? t.getX() + k * w : t.getRight() - k * w;
+                    pth.addTriangle (x0, t.getY(), x0, t.getBottom(), x0 + dir * w, t.getCentreY());
+                }
+                if (bar) pth.addRectangle (dir > 0 ? juce::Rectangle<float> (t.getRight() - 1.6f, t.getY(), 1.6f, t.getHeight())
+                                                   : juce::Rectangle<float> (t.getX(), t.getY(), 1.6f, t.getHeight()));
+                iconChip (g, b, lit, c, [pth] (juce::Graphics& gg, juce::Colour ic) { gg.setColour (ic); gg.fillPath (pth); });
+            };
+            auto tPrev = vfit (r.removeFromLeft (28.0f)); r.removeFromLeft (2.0f);
+            auto tNext = vfit (r.removeFromLeft (28.0f)); r.removeFromLeft (6.0f);
+            auto sBack = vfit (r.removeFromLeft (28.0f)); r.removeFromLeft (2.0f);
+            auto sFwd = vfit (r.removeFromLeft (28.0f));
+            icon (tPrev, -1, true, false, Theme::text);
+            icon (tNext, 1, true, false, Theme::text);
+            icon (sBack, -1, false, st.searchDir.load() < 0, Theme::sync);
+            icon (sFwd, 1, false, st.searchDir.load() > 0, Theme::sync);
+            regions.push_back ({ tPrev, p + "track.prev", 0 });
+            regions.push_back ({ tNext, p + "track.next", 0 });
+            regions.push_back ({ sBack, p + "search.back", 0 });
+            regions.push_back ({ sFwd, p + "search.fwd", 0 });
         }
 
-        // (MARKER and SKIP live on PREP and in the mapping; the deck has no buttons for them)
-
-        // Stems: the filters' resonance knob, then each stem's volume over its filter
+        // Stems: the VOLUME / FILTER switch for the mapped knobs, the filters' resonance knob, then each stem's volume over its filter
         r.removeFromLeft (14.0f);
         paintSectionDivider (g, r.getX() - 7.0f, r);
+        {
+            auto modeBtn = vfit (r.removeFromLeft (46.0f));
+            const bool filt = router.isStemCtlFilterMode (deck);
+            chip (g, modeBtn, filt ? "FILTER" : "VOLUME", filt, Theme::sync);
+            regions.push_back ({ modeBtn, p + "stemctl.mode", 0 });
+        }
+        r.removeFromLeft (6.0f);
         resoArea = r.removeFromLeft (juce::jmin (34.0f, r.getHeight())).reduced (1.0f);
         paintResonanceKnob (g, resoArea, st.stemResonance.load(), styledColour ("stemreso", Theme::sync));
         regions.push_back ({ resoArea, p + "stem.resonance", 8 });
@@ -712,6 +739,9 @@ void DeckPanel::paint (juce::Graphics& g)
 void DeckPanel::setBrake (double seconds, double beats)
 {
     auto& dk = engine.deck (deck);
+    // each mode keeps its own setting: the free time is remembered here while the brake is locked to beats
+    if (beats <= 0.0) savedBrakeSeconds = seconds;
+    else savedBrakeBeats = beats;
     dk.post (Deck::Cmd::vinylTime, seconds, 0);
     dk.post (Deck::Cmd::brakeBeats, beats);
     // turning the knob up from instant switches the brake on; all the way down, off
@@ -987,8 +1017,24 @@ void DeckPanel::showEditVersionMenu (juce::Rectangle<float> area)
     });
 }
 
+bool DeckPanel::onOverviewEdge (juce::Point<float> p) const
+{
+    return p.y >= rowOverview.getBottom() + 1.0f && p.y <= rowOverview.getBottom() + 8.0f && p.x >= rowOverview.getX() && p.x <= rowOverview.getRight();
+}
+
+void DeckPanel::mouseMove (const juce::MouseEvent& e)
+{
+    setMouseCursor (onOverviewEdge (e.position) ? juce::MouseCursor::UpDownResizeCursor : juce::MouseCursor::NormalCursor);
+}
+
 void DeckPanel::mouseDown (const juce::MouseEvent& e)
 {
+    if (onOverviewEdge (e.position) && ! e.mods.isPopupMenu())
+    {
+        overviewDrag = true;
+        overviewDragStart = rowOverview.getHeight() - gridStripH - 1.0f;
+        return;
+    }
     auto* r = regionAt (e.position);
     if (r == nullptr) return;
     if ((r->kind == 2 || r->kind == 9) && e.mods.isPopupMenu()) return;
@@ -1067,8 +1113,9 @@ void DeckPanel::mouseDown (const juce::MouseEvent& e)
         // lock the stop to beats (or back to seconds)
         const auto& st = engine.deck (deck).state();
         // (each mode keeps its own setting: beats and free time are separate)
-        if (st.brakeBeats.load() > 0.0) { savedBrakeBeats = st.brakeBeats.load(); setBrake (st.brakeSeconds.load(), 0.0); }
-        else setBrake (st.brakeSeconds.load(), savedBrakeBeats);
+        if (savedBrakeSeconds < 0.0) savedBrakeSeconds = st.brakeSeconds.load();
+        if (st.brakeBeats.load() > 0.0) { savedBrakeBeats = st.brakeBeats.load(); setBrake (savedBrakeSeconds, 0.0); }
+        else setBrake (savedBrakeSeconds, savedBrakeBeats);
         return;
     }
     if (r->kind == 12)
@@ -1177,6 +1224,12 @@ void DeckPanel::mouseDown (const juce::MouseEvent& e)
 
 void DeckPanel::mouseDrag (const juce::MouseEvent& e)
 {
+    if (overviewDrag)
+    {
+        overviewHeightPref = juce::jlimit (22.0f, 300.0f, overviewDragStart + (float) e.getDistanceFromDragStartY());
+        if (onOverviewHeightChanged) onOverviewHeightChanged (overviewHeightPref, false);
+        return;
+    }
     if (tempoDrag)
     {
         // Up = faster, down = slower: 0.01 % per pixel (shift for 0.002 %), within the pitch range
@@ -1191,8 +1244,9 @@ void DeckPanel::mouseDrag (const juce::MouseEvent& e)
     {
         const auto& st = engine.deck (deck).state();
         const double v = juce::jlimit (0.0, 1.0, brakeDragStart - e.getDistanceFromDragStartY() / 120.0);
+        if (savedBrakeSeconds < 0.0) savedBrakeSeconds = st.brakeSeconds.load();
         if (st.brakeBeats.load() > 0.0)
-            setBrake (st.brakeSeconds.load(), 0.25 * std::pow (2.0, std::round (v * 4.0)));   // 1/4 beat .. 1 bar (4 beats)
+            setBrake (savedBrakeSeconds, 0.25 * std::pow (2.0, std::round (v * 4.0)));   // 1/4 beat .. 1 bar (4 beats)
         else
             setBrake (std::round (v * 30.0) / 10.0, 0.0);   // 0 - 3 s in 0.1 s
         return;
@@ -1248,6 +1302,12 @@ void DeckPanel::mouseDrag (const juce::MouseEvent& e)
 
 void DeckPanel::mouseUp (const juce::MouseEvent& e)
 {
+    if (overviewDrag)
+    {
+        overviewDrag = false;
+        if (onOverviewHeightChanged) onOverviewHeightChanged (overviewHeightPref, true);
+        return;
+    }
     tempoDrag = false;
     resoDrag = false;
     brakeDrag = false;

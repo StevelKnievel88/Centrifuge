@@ -25,6 +25,8 @@ public:
 
     void refreshSources();
 
+    /** The key the KEY column is compared with (green mixes, yellow can work, red clashes); empty = no comparison. */
+    std::function<juce::String()> referenceKey;
     /** deck, track, track comes from the PC collection */
     std::function<void (int, const TrackInfo&, bool)> onLoadToDeck;
     std::function<int()> chooseDeckForDoubleClick;
@@ -160,6 +162,7 @@ private:
     std::vector<int> allRows, rows;   // indices into currentSource->tracks
     juce::String currentListName, currentKey;
     mutable std::unordered_map<juce::String, int> stemCache;   // stem quality of each file's cached stems (-1 = none)
+    mutable std::unordered_map<juce::String, juce::String> stemFormatCache;   // their file type (OGG / FLAC / MP3)
 
     juce::TreeView tree;
     std::unique_ptr<juce::TreeViewItem> rootItem;

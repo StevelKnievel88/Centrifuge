@@ -4,9 +4,18 @@
 #include "../Audio/Deck.h"
 #include "../Audio/TimeFold.h"
 #include "../Library/TrackVersion.h"
+#include "WaveformRender.h"
 
 namespace orbit
 {
+
+/** The phrase bars, if they're switched on (Settings > WAVEFORMS); none otherwise. */
+inline bool phraseBarsShown (const std::vector<Phrase>& p) { return PhraseView::get().bars && ! p.empty(); }
+inline const std::vector<Phrase>& shownPhraseBars (const std::vector<Phrase>& p)
+{
+    static const std::vector<Phrase> none;
+    return PhraseView::get().bars ? p : none;
+}
 
 /** Height of an overview's phrase strip along the bottom (and the bar strip along the top when the grid is on). */
 inline float overviewStripHeight (float overviewHeight, bool compact = false)
@@ -133,6 +142,23 @@ inline void paintMarkerNavIcon (juce::Graphics& g, juce::Rectangle<float> b, int
     g.fillPath (a);
 }
 
+/** A loop marker's end: a 1-pixel line from its marker (x0) to a much smaller triangle at the loop's end (x1),
+    pointing down from the top (markers) or up from the bottom (hot loops). */
+inline void fillOutlined (juce::Graphics& g, const juce::Path& p, juce::Colour c);
+inline void paintLoopEnd (juce::Graphics& g, float x0, float x1, float y, float tri, juce::Colour c, bool fromTop)
+{
+    if (x1 <= x0 + 1.0f) return;
+    g.setColour (juce::Colours::black.withAlpha (0.6f));
+    g.fillRect (x0, y - 1.0f, x1 - x0, 3.0f);
+    g.setColour (c);
+    g.fillRect (x0, y, x1 - x0, 1.0f);
+    const float s = juce::jmax (2.0f, tri * 0.55f);
+    juce::Path p;
+    if (fromTop) p.addTriangle (x1 - s, y - s * 0.6f, x1 + s, y - s * 0.6f, x1, y + s * 0.9f);
+    else         p.addTriangle (x1 - s, y + s * 0.6f, x1 + s, y + s * 0.6f, x1, y - s * 0.9f);
+    fillOutlined (g, p, c);
+}
+
 /** A thin vertical line between groups of buttons. */
 inline void paintSectionDivider (juce::Graphics& g, float x, juce::Rectangle<float> row)
 {
@@ -219,14 +245,15 @@ inline void paintOverviewMarks (juce::Graphics& g, juce::Rectangle<float> r, con
                 const bool loop = k.end > k.start;
                 if (loop)
                 {
+                    // (no area: the loop is highlighted only while it plays) - the mode's line at the start, and a thin
+                    // line from the marker to a small marker at the loop's end
                     const float xe = folded ? x + (float) ((k.end - k.start) / total) * r.getWidth() : xOfDisp (k.end);
-                    g.setColour (k.colour.withAlpha (0.18f));
-                    g.fillRect (juce::Rectangle<float>::leftTopRightBottom (x, r.getY(), juce::jmax (x + 1.0f, xe), bottom));
                     if (k.mode != 0)
                     {
                         g.setColour (juce::Colour (k.mode == 1 ? activeLoopLine : cycleLoopLine));
                         g.fillRect (x - 0.5f, r.getY(), 1.5f, bottom - r.getY());
                     }
+                    paintLoopEnd (g, x + tri, xe, r.getY() + tri * 0.55f, tri, k.colour, true);
                 }
                 juce::Path p;
                 p.addTriangle (x - tri, r.getY(), x + tri, r.getY(), x, r.getY() + tri * 1.3f);
@@ -251,15 +278,45 @@ inline void paintOverviewMarks (juce::Graphics& g, juce::Rectangle<float> r, con
             }
         }
     }
-    // Hot cues last: triangles pointing up from the bottom
+    // Hot cues last: triangles pointing up from the bottom. Hot loops get a thin line to a small triangle at their end.
+    // Hot cues on top of each other share one triangle, split into their colours.
+    struct Hot { float x, xe; juce::Colour c; bool loop; };
+    std::vector<Hot> hots;
     for (auto& k : m.marks)
         if (k.kind == 1)
             for (const float x : xsOf (k.start))
             {
-                juce::Path p;
-                p.addTriangle (x - tri, bottom, x + tri, bottom, x, bottom - tri * 1.4f);
-                fillOutlined (g, p, k.colour);
+                const bool loop = k.end > k.start;
+                const float xe = loop ? (folded ? x + (float) ((k.end - k.start) / total) * r.getWidth() : xOfDisp (k.end)) : x;
+                hots.push_back ({ x, xe, k.colour, loop });
             }
+    for (auto& h : hots)
+        if (h.loop) paintLoopEnd (g, h.x + tri, h.xe, bottom - tri * 0.6f, tri, h.c, false);
+    std::sort (hots.begin(), hots.end(), [] (const Hot& a, const Hot& b) { return a.x < b.x; });
+    for (size_t i = 0; i < hots.size();)
+    {
+        size_t j = i + 1;
+        while (j < hots.size() && hots[j].x - hots[i].x < tri * 0.6f) ++j;   // these overlap
+        const float x = hots[i].x;
+        juce::Path p;
+        p.addTriangle (x - tri, bottom, x + tri, bottom, x, bottom - tri * 1.4f);
+        if (j - i == 1) fillOutlined (g, p, hots[i].c);
+        else
+        {
+            const int n = (int) (j - i);
+            const float w = tri * 2.0f / (float) n;
+            for (int q = 0; q < n; ++q)
+            {
+                juce::Graphics::ScopedSaveState ss (g);
+                g.reduceClipRegion (juce::Rectangle<float> (x - tri + w * (float) q, bottom - tri * 1.5f, w, tri * 1.6f).getSmallestIntegerContainer());
+                g.setColour (hots[i + (size_t) q].c);
+                g.fillPath (p);
+            }
+            g.setColour (juce::Colours::black.withAlpha (0.85f));
+            g.strokePath (p, juce::PathStrokeType (1.0f));
+        }
+        i = j;
+    }
 }
 
 /** A stem locator's icon for one stem: a filled square = on straight away, an X = off straight away, a ramp up
@@ -403,8 +460,9 @@ inline void paintPhraseStripFolded (juce::Graphics& g, juce::Rectangle<float> st
     down through the waveform every 16 bars (or wider when zoomed out), and minute marks along the bottom, above the
     phrase strip (`bottomInset` = its height). */
 inline void paintOverviewGrid (juce::Graphics& g, juce::Rectangle<float> r, const BeatGrid& grid, double sourceLength, const TimeFold* fold,
-                               float bottomInset = 0.0f, float topStrip = 0.0f)
+                               float bottomInset = 0.0f, float topStrip = 0.0f, const std::vector<Phrase>* phrases = nullptr)
 {
+    // with phrases, the counting starts again at each phrase: its first bar gets the long line
     if (sourceLength <= 0.0) return;
     const double dlen = juce::jmax (0.001, fold != nullptr ? fold->displayLength (sourceLength) : sourceLength);
     auto xOfD = [&] (double d) { return r.getX() + (float) (d / dlen) * r.getWidth(); };
@@ -427,9 +485,17 @@ inline void paintOverviewGrid (juce::Graphics& g, juce::Rectangle<float> r, cons
         int lineEvery = 16;
         while (lineEvery < 256 && pxPerBar * lineEvery < 14.0) lineEvery *= 4;
         int bar = 0;
+        std::vector<double> starts;
+        if (phrases != nullptr) for (auto& p : *phrases) starts.push_back (p.startSec);
+        std::sort (starts.begin(), starts.end());
+        size_t nextPhrase = 0;
+        const double tol = barSec / 8.0;   // half a beat
         grid.forEachBeat (0.0, sourceLength, [&] (double t, int beatInBar, int)
         {
-            if (beatInBar != 1) return;
+            bool restart = false;
+            while (nextPhrase < starts.size() && starts[nextPhrase] <= t + tol) { restart = true; ++nextPhrase; }
+            if (restart) bar = 0;
+            if (beatInBar != 1 && ! restart) return;
             const int b = bar++;
             if (b % finest != 0) return;
             const float full = topStrip > 0.0f ? topStrip : 10.0f;

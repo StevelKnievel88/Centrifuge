@@ -63,6 +63,9 @@ struct AppSettings
     int previewShape = 1;              // 0 full, 1 half (bars from the bottom)       // browser column order and widths
     juce::uint32 singleColour = 0xff3d9bff;
     juce::uint32 previewColour = 0xff3d9bff;
+    float playOverviewH = 0.0f;   // PLAY decks' overview height (0 = automatic)
+    int prepOverviewH = 46;       // PREP's overview height
+    bool phraseBarsOn = true, phraseTintOn = false, phraseWaveOn = false;   // how phrases show on the waveforms
     float markerScale = 1.0f;                  // size of the markers on overviews and browser previews   // the browser preview column's single colour
     bool singleFollowsDeck = false;
     std::array<bool, 3> editView { true, true, true };   // decks 1, 2 and PREP: show the edited version (as it will play)    // single-colour waveforms use each deck's colour instead

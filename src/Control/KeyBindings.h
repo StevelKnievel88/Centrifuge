@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <map>
+#include "Actions.h"
 
 namespace orbit
 {
@@ -22,6 +23,14 @@ public:
     juce::String bind (const juce::String& action, const juce::String& key);
     void clear (const juce::String& action);
     void resetToDefaults();
+    /** Removes every key, the factory ones too. */
+    void clearAll();
+
+    /** PREP's own keys: actions "prep.<PREP button id>" with keys stored as "PREP:<key>", used while PREP is showing
+        (a key with no PREP action falls through to the decks' keys). Not MIDI-mappable, so kept apart from allActions. */
+    static const std::vector<ActionDef>& prepActions();
+    static const ActionDef* findKeyAction (const juce::String& id);
+    static bool isPrep (const juce::String& action) { return action.startsWith ("prep."); }
     const std::map<juce::String, juce::String>& all() const { return keys; }
 
     /** Keys the app keeps for itself (pages, search). */

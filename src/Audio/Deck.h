@@ -66,6 +66,11 @@ struct LoadedTrack : public juce::ReferenceCountedObject
 class Deck
 {
 public:
+    static constexpr double noLoop = -1.0e9;
+    /** A loop point that's set (loop points may be negative: a loop can start before the audio does). */
+    static bool isLoopSet (double v) noexcept { return v > -1.0e8; }
+
+public:
     static constexpr double secondsPerRevolution = 60.0 / (100.0 / 3.0); // 33 1/3 rpm
     explicit Deck (int index);
     ~Deck();
@@ -86,6 +91,7 @@ public:
         locatorAdd, locatorDelete, locatorDeleteNearest, locatorColour,
         skipIn, skipOut, skipSet, skipAdd, skipDelete, skipDeleteNearest, skipsToggle, skipsSet,
         locatorLoopMode,  // index = locator, value = mode (0 normal, 1 active, 2 cycle), value2 = cycles
+        locatorLoopScale, // index = loop locator, value = 0.5 halves / 2 doubles its length (in beats with a grid)
         locatorLoopAdd,   // value = start, value2 = end: a loop locator (orange)
         swapTrackData,  // same audio, new grid / cues (ptr = LoadedTrack*); playback carries on
         stemMode,       // index = stem (-1 = all four), value = 0 VOL, 1 FILTER (the bipolar control: left low-pass, right high-pass)
@@ -176,7 +182,7 @@ public:
         std::atomic<double> bpm { 0.0 };            // effective BPM
         std::atomic<double> pitchRange { 0.10 };
         std::atomic<double> cuePointSec { 0.0 };
-        std::atomic<double> loopInSec { -1.0 }, loopOutSec { -1.0 };
+        std::atomic<double> loopInSec { -1.0e9 }, loopOutSec { -1.0e9 };   // isLoopSet(): a loop can start before 0
         std::atomic<bool> loopActive { false };
         std::atomic<bool> playing { false }, keyLock { false }, sync { false }, master { false }, quantize { true };
         std::atomic<int> keyShift { 0 };          // semitones
@@ -331,7 +337,7 @@ private:
     float gainNow = 1.0f, gainTarget = 1.0f;
 
     // Loops (seconds)
-    double loopIn = -1.0, loopOut = -1.0;
+    double loopIn = noLoop, loopOut = noLoop;   // a loop can start before the audio (and end after it), so "none" is far below 0
     bool loopActive = false;
     bool loopInPending = false;
     int autoLoc = -1;               // locator whose active / cycle loop is engaged

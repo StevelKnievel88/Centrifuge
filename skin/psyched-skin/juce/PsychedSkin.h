@@ -128,7 +128,7 @@ public:
 
     void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool highlighted, bool down) override;
     void drawButtonText (juce::Graphics&, juce::TextButton&, bool highlighted, bool down) override;
-    juce::Font getTextButtonFont (juce::TextButton&, int) override { return Fonts::chip(); }
+    juce::Font getTextButtonFont (juce::TextButton&, int) override { return Fonts::chip (11.5f); }
     void drawToggleButton (juce::Graphics&, juce::ToggleButton&, bool highlighted, bool down) override;
 
     void drawComboBox (juce::Graphics&, int w, int h, bool down, int bx, int by, int bw, int bh, juce::ComboBox&) override;

@@ -197,6 +197,29 @@ MainComponent::MainComponent()
         flash ("Set " + field + " on " + juce::String ((int) tracks.size()) + (tracks.size() == 1 ? " track" : " tracks"));
     };
     browser.onWriteTags = [this] (const std::vector<TrackInfo>& tracks) { writeTags (tracks); };
+    DeckPanel::overviewHeightPref = settings.playOverviewH;
+    prepView.setOverviewHeight (settings.prepOverviewH);
+    prepView.onTrackSkip = [this] (int dir)
+    {
+        auto& dk = engine.deck (AudioEngine::prepDeck);
+        auto t = dk.state().trackSerial.load() != 0 ? dk.getLoadedTrack() : nullptr;
+        browser.loadNeighbour (AudioEngine::prepDeck, t != nullptr ? t->info.file : juce::File(), dir);
+    };
+    prepView.onOverviewHeightChanged = [this] (int h) { settings.prepOverviewH = h; settings.save(); };
+    for (auto* dp : { &deck1, &deck2 })
+        dp->onOverviewHeightChanged = [this] (float h, bool finished)
+        {
+            deck1.resized(); deck2.resized();
+            if (finished) { settings.playOverviewH = h; settings.save(); }
+        };
+    browser.referenceKey = [this]
+    {
+        int d = -1;
+        for (int i = 0; i < 2 && d < 0; ++i) if (engine.deck (i).isMaster() && engine.deck (i).getLoadedTrack() != nullptr) d = i;
+        for (int i = 0; i < 2 && d < 0; ++i) if (engine.deck (i).state().playing.load() && engine.deck (i).getLoadedTrack() != nullptr) d = i;
+        if (d < 0 && engine.deck (0).getLoadedTrack() != nullptr) d = 0;
+        return d >= 0 ? router.effectiveKeyText (d) : juce::String();
+    };
     browser.onExpandToggled = [this] { browserExpanded = ! browserExpanded; browser.setExpanded (browserExpanded); resized(); };
     browser.setTagColourNames (settings.tagColourNames);
     browser.onTagColourNames = [this] (bool on) { settings.tagColourNames = on; settings.save(); };
@@ -344,6 +367,20 @@ MainComponent::MainComponent()
         }
         return true;
     };
+    prepView.keyIntercept = [this] (const juce::String& id, bool down)
+    {
+        if (! keyMapLearning.load() || KeyBindings::findKeyAction (id) == nullptr) return false;
+        if (down)
+            juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this), id]
+            {
+                if (safe == nullptr || ! safe->keyMapLearning.load()) return;
+                safe->keyMapAction = id;
+                const auto key = KeyBindings::get().keyFor (id);
+                safe->flash (KeyBindingsView::describe (id) + (key.isNotEmpty() ? "  (now " + key + ")" : juce::String()) + "  -  press its key (Backspace clears, Esc stops)");
+                safe->grabKeyboardFocus();
+            });
+        return true;
+    };
     recButton.stateNames = { "NOT RECORDING", "RECORDING", "PRESSED", "ARMED" };
     recButton.setColour (juce::TextButton::buttonOnColourId, Theme::bad);
     recButton.paintExtra = [this] (juce::Graphics& g, juce::Rectangle<float> b)
@@ -477,6 +514,14 @@ void MainComponent::applySettings()
     for (size_t s = 0; s < 4; ++s) Theme::stemColours()[s] = juce::Colour (settings.stemColours[s]);
     MusicalKey::camelotDisplay() = settings.camelotKeys;
     overviewMarkerScale() = settings.markerScale;
+    {
+        auto& pv = PhraseView::get();
+        if (pv.bars != settings.phraseBarsOn || pv.tint != settings.phraseTintOn || pv.wave != settings.phraseWaveOn)
+        {
+            pv.bars = settings.phraseBarsOn; pv.tint = settings.phraseTintOn; pv.wave = settings.phraseWaveOn;
+            waves.resized(); prepView.resized(); deck1.repaint(); deck2.repaint(); prepView.repaint(); waves.repaint();
+        }
+    }
     for (auto* dp : { &deck1, &deck2 }) dp->repaint();
     engine.setPreviewOutput (settings.previewOutput);
     repaint();
@@ -492,6 +537,7 @@ void MainComponent::applySettings()
         auto& dk = engine.deck (d);
         dk.post (Deck::Cmd::vinylTime, settings.brakeSec[(size_t) d], 0);
         dk.post (Deck::Cmd::brakeBeats, settings.brakeBeats[(size_t) d]);
+        if (auto* dp = d == 0 ? &deck1 : d == 1 ? &deck2 : nullptr) { dp->savedBrakeSeconds = settings.brakeSec[(size_t) d]; if (settings.brakeBeats[(size_t) d] > 0.0) dp->savedBrakeBeats = settings.brakeBeats[(size_t) d]; }
         dk.post (Deck::Cmd::vinylTime, settings.startSec[(size_t) d], 1);
         dk.post (Deck::Cmd::vinylTime, settings.releaseSec[(size_t) d], 2);
         dk.post (Deck::Cmd::vinylBrakeSet, settings.brakeOn[(size_t) d] ? 1.0 : 0.0, 0);
@@ -2194,6 +2240,13 @@ void MainComponent::setKeyMapLearning (bool on)
     if (on) grabKeyboardFocus();
 }
 
+void MainComponent::performKeyAction (const juce::String& action, bool down)
+{
+    if (KeyBindings::isPrep (action)) { prepView.action (action.substring (5), down); return; }
+    ActionValue v; v.down = down;
+    router.perform (action, v);
+}
+
 bool MainComponent::keyStateChanged (bool)
 {
     // a held key came up: release its action (momentary ones like cue, search, bend)
@@ -2201,8 +2254,7 @@ bool MainComponent::keyStateChanged (bool)
     {
         if (! juce::KeyPress::isKeyCurrentlyDown (it->first))
         {
-            ActionValue up; up.down = false;
-            router.perform (it->second, up);
+            performKeyAction (it->second, false);
             it = heldKeys.erase (it);
         }
         else ++it;
@@ -2234,14 +2286,15 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
     // keyboard shortcuts (Settings > KEYBOARD SHORTCUTS)
     if (const auto key = KeyBindings::keyId (k); key.isNotEmpty() && ! KeyBindings::reserved (key))
     {
-        const auto action = KeyBindings::get().actionFor (key);
+        // on PREP, its own keys first (keys it doesn't use still reach the decks)
+        auto action = page == 4 && ! browserExpanded ? KeyBindings::get().actionFor ("PREP:" + key) : juce::String();
+        if (action.isEmpty()) action = KeyBindings::get().actionFor (key);
         if (action.isNotEmpty())
         {
             if (heldKeys.count (k.getKeyCode()) == 0)   // ignore the key's auto-repeat
             {
                 heldKeys[k.getKeyCode()] = action;
-                ActionValue down; down.down = true;
-                router.perform (action, down);
+                performKeyAction (action, true);
             }
             return true;
         }

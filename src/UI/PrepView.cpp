@@ -55,12 +55,12 @@ PrepView::PrepView (AudioEngine& e, TrackEditor& ed) : engine (e), editor (ed)
 
 void PrepView::resized()
 {
-    auto r = getLocalBounds().reduced (10, 8);
+    auto r = getLocalBounds().reduced (10, 8).withTrimmedTop (-2);   // (header level with the PLAY decks')
     listArea = r.removeFromRight (juce::jlimit (200, juce::jmax (200, r.getWidth() - 500), listWidth));
     listEdge = r.removeFromRight (10);
     rowHeader = r.removeFromTop (44);
     r.removeFromTop (6);
-    rowOverview = r.removeFromTop (46);
+    rowOverview = r.removeFromTop (juce::jlimit (30, juce::jmax (30, r.getHeight() - 200), overviewHeight));   // drag the line under it
     r.removeFromTop (6);
     // under the waveform, laid out like a PLAY deck: pads, jumps (and PREP's marking buttons), transport + stems;
     // then the beat grid editor
@@ -73,8 +73,7 @@ void PrepView::resized()
     rowPads = r.removeFromBottom (28);
     r.removeFromBottom (6);
     rowWave = r;
-    // the stems take what's left of the transport row (CUE, PLAY, the loop buttons before them)
-    rowStems = rowControls.withTrimmedLeft (58 + 6 + 58 + 14 + 176 + 14);
+
     waves.setBounds (rowWave);
     overviewWidth = 0;
 }
@@ -129,7 +128,7 @@ void PrepView::paint (juce::Graphics& g)
     const auto& st = deck().state();
     const bool loaded = track != nullptr;
 
-    psyched::paintPanel (g, getLocalBounds().toFloat().reduced (2.0f), Theme::deckColour (deckIndex));   // follows PREP's colour
+    psyched::paintPanel (g, getLocalBounds().toFloat(), Theme::deckColour (deckIndex));   // follows PREP's colour (level with the PLAY decks)
 
     // --- Header ------------------------------------------------------------------
     {
@@ -168,7 +167,9 @@ void PrepView::paint (juce::Graphics& g)
                 juce::String text = name.isNotEmpty() ? name : (any ? juce::String ("UNSAVED EDITS") : juce::String ("ORIGINAL"));
                 if (name.isNotEmpty() && editor.activeEditModified (deckIndex)) text << " *";
                 auto vc = right.removeFromLeft (70.0f).reduced (1.0f, 9.0f);
-                vc = vc.withLeft (vc.getRight() - juce::jlimit (90.0f, 210.0f, psyched::Fonts::label().getStringWidthFloat ("EDIT: " + text.toUpperCase()) + 30.0f));
+                // one width, whatever it says (room for "EDIT: UNSAVED EDITS"; longer names are cut short)
+                const float fixedW = psyched::Fonts::chip (juce::jlimit (10.5f, 13.5f, vc.getHeight() * 0.48f)).getStringWidthFloat ("EDIT: UNSAVED EDITS") + 26.0f;
+                vc = vc.withLeft (vc.getRight() - fixedW);
                 vc = vc.withX (juce::jmax (r.getX() + 200.0f, vc.getX()));
                 chip (g, vc, "EDIT: " + text, name.isNotEmpty() || any, Theme::sync.brighter (0.3f), "editver");
             }
@@ -240,15 +241,28 @@ void PrepView::paint (juce::Graphics& g)
             const int pw = (int) std::lround (r.getWidth() * scale);
             // the waveform sits between the bar strip along the top (grid on) and the phrase strip along the bottom
             const float barStrip = overviewGrid ? overviewStripHeight (r.getHeight()) : 0.0f;
-            const float phraseStrip = track->phrases.empty() ? 0.0f : overviewStripHeight (r.getHeight());
+            const float phraseStrip = ! phraseBarsShown (track->phrases) ? 0.0f : overviewStripHeight (r.getHeight());
             const auto waveArea = r.withTrimmedTop (barStrip > 0.0f ? barStrip + 1.0f : 0.0f)
                                    .withTrimmedBottom (phraseStrip > 0.0f ? phraseStrip + 1.0f : 0.0f);
             const int phh = (int) std::lround (waveArea.getHeight() * scale);
             updateFold();
-            if (overviewWidth != pw || overview.isNull() || renderedFold != fold.version || overview.getHeight() != juce::jmax (1, phh))
+            // phrases: a tint behind, and / or the waveform in their colours (Settings > WAVEFORMS)
+            const auto& pv = PhraseView::get();
+            std::shared_ptr<const PhraseTint> phraseTint;
+            if ((pv.tint || pv.wave) && ! track->phrases.empty())
+                phraseTint = PhraseTint::build (track->phrases, st.lengthSec.load(), &fold);
+            const juce::int64 phraseKey = (phraseTint != nullptr && pv.wave ? phraseTint->hash : 0) ^ pv.bits();
+            if (phraseTint != nullptr && pv.tint)
+            {
+                const double dl = juce::jmax (0.001, fold.displayLength (st.lengthSec.load()));
+                phraseTint->paintBackground (g, waveArea, [&] (double d) { return r.getX() + (float) (d / dl) * r.getWidth(); }, 0.22f);
+            }
+            if (overviewWidth != pw || overview.isNull() || renderedFold != fold.version || overview.getHeight() != juce::jmax (1, phh)
+                || renderedPhraseKey != phraseKey)
             {
                 overviewWidth = pw;
                 renderedFold = fold.version;
+                renderedPhraseKey = phraseKey;
                 const auto wdStyle = overviewStyle == 2 ? WaveformData::Style::rgb
                                    : overviewStyle == 3 ? WaveformData::Style::blue : WaveformData::Style::threeBand;
                 auto wd = wdStyle == WaveformData::Style::blue ? track->waveformForSingleColour() : track->waveformInStyle (wdStyle);
@@ -258,6 +272,7 @@ void PrepView::paint (juce::Graphics& g)
                 o.tint = overviewStyle == 3 ? singleColour : juce::Colour();
                 o.fold = &fold;
                 o.entriesPerSecond = wd->entriesPerSecond;
+                if (pv.wave) o.phraseTint = phraseTint;
                 const double entries = fold.isEmpty() ? (double) wd->size() : fold.displayLength (wd->lengthSeconds()) * wd->entriesPerSecond;
                 overview = renderWaveformStrip (*wd, 0.0, entries / juce::jmax (1, pw), pw, juce::jmax (1, phh), o);
             }
@@ -270,18 +285,18 @@ void PrepView::paint (juce::Graphics& g)
                 auto xOfD = [&] (double d) { return r.getX() + (float) juce::jlimit (0.0, 1.0, d / len) * r.getWidth(); };
                 g.setColour (juce::Colours::black.withAlpha (0.28f));
                 g.fillRect (r.withRight (xOfD (t)));
-                if (overviewGrid) paintOverviewGrid (g, r, track->grid, st.lengthSec.load(), &fold, track->phrases.empty() ? 0.0f : overviewStripHeight (r.getHeight()), overviewStripHeight (r.getHeight()));
+                if (overviewGrid) paintOverviewGrid (g, r, track->grid, st.lengthSec.load(), &fold, ! phraseBarsShown (track->phrases) ? 0.0f : overviewStripHeight (r.getHeight()), overviewStripHeight (r.getHeight()), &track->phrases);
                 {
                     // the loop playing now, like a saved active loop
                     const double lpIn = st.loopInSec.load(), lpOut = st.loopOutSec.load(), lpPos = st.positionSec.load();
-                    if (st.loopActive.load() && lpIn >= 0 && lpOut > lpIn && lpPos >= lpIn - 0.005 && lpPos <= lpOut + 0.005)
+                    if (st.loopActive.load() && Deck::isLoopSet (lpIn) && lpOut > lpIn && lpPos >= lpIn - 0.005 && lpPos <= lpOut + 0.005)
                         paintEngagedLoop (g, r, xOfD (fold.toDisplay (lpIn)), xOfD (fold.toDisplay (lpOut)));
                 }
                 // the part the zoomed waveform shows: the full height, like the playhead (tint under the marks, outline over them)
                 const double vis = waves.getVisibleSeconds();
                 const double vph = waves.getPlayheadPosition();
                 paintOverviewViewBox (g, r, xOfD (t - vis * vph), xOfD (t + vis * (1.0 - vph)), Theme::deckColour (deckIndex), true, 0.0f, 1);
-                paintOverviewMarks (g, r, TrackMarks::fromDeck (st, track->phrases, track.get()), false, &fold);
+                paintOverviewMarks (g, r, TrackMarks::fromDeck (st, shownPhraseBars (track->phrases), track.get()), false, &fold);
                 paintOverviewViewBox (g, r, xOfD (t - vis * vph), xOfD (t + vis * (1.0 - vph)), Theme::deckColour (deckIndex), true, 0.0f, 2);
                 if (st.stemsReady.load() && st.stemsProgress.load() < 0.999f)
                 {
@@ -298,86 +313,90 @@ void PrepView::paint (juce::Graphics& g)
         }
     }
 
-    // --- Jump row: beat jumps | previous / next marker | PREP's marking buttons | zoom ------------
+    // --- Jump row: beat jumps | loop | previous / next marker of any kind | each marking button between its own prev / next ----
+    auto triButton = [this, &g] (juce::Rectangle<float> b, bool left, juce::Colour c, const juce::String& id)
+    {
+        // shaped like the beat jump buttons: an outlined triangle (the shape gives the direction)
+        auto t = b.reduced (2.0f, 1.0f);
+        juce::Path tri;
+        if (left) tri.addTriangle (t.getRight(), t.getY(), t.getRight(), t.getBottom(), t.getX(), t.getCentreY());
+        else      tri.addTriangle (t.getX(), t.getY(), t.getX(), t.getBottom(), t.getRight(), t.getCentreY());
+        g.setColour (c.withAlpha (id.isNotEmpty() && heldAction == id ? 0.7f : 0.28f));
+        g.fillPath (tri);
+        g.setColour (c);
+        g.strokePath (tri, juce::PathStrokeType (1.2f));
+        if (id.isNotEmpty()) regions.push_back ({ b, id, 0 });
+    };
     {
         auto r = rowJump.toFloat();
         psyched::paintLabel (g, "Jump", r.removeFromLeft (36.0f), juce::Justification::centredLeft);
 
-        auto zoom = r.removeFromRight (82.0f);
-        const double vis = waves.getVisibleSeconds();
-        chip (g, zoom.removeFromLeft (26.0f), "-", false, Theme::sync, "zoom.out");
-        psyched::paintLabel (g, juce::String (vis, vis < 10.0 ? 1 : 0) + "s", zoom.removeFromLeft (30.0f), juce::Justification::centred, Theme::textDim, 9.5f);
-        chip (g, zoom.removeFromLeft (26.0f), "+", false, Theme::sync, "zoom.in");
-        r.removeFromRight (14.0f);
-        paintSectionDivider (g, r.getRight() + 7.0f, r);
-
-        // the marking buttons, right of the marker buttons
-        struct M { juce::String text; float w; juce::Colour c; const char* id; bool lit; };
+        // what's right of the jumps is a fixed width; the jumps share what's left
+        struct M { juce::String text; float w; juce::Colour c; const char* id; const char* nav; bool lit; };
         const bool pending = st.skipPendingFrom.load() >= 0.0;
-        const M marks[] = { { "MARKER", 66.0f, Theme::bad, "locator.add", false },
-                            { "LOOP MARK", 74.0f, juce::Colour (activeLoopLine), "looploc.add", false },
-                            { "STEM MARK", 74.0f, Theme::stemColour (3), "stemloc.add", false },
-                            { "NOTE", 50.0f, Theme::text, "note.add", false },
-                            { pending ? "SKIP TO" : "SKIP", 60.0f, skipColour, "skip.set", pending },
-                            { "KEYS", 50.0f, Theme::warn, "keys", keysShown } };
+        const M marks[] = { { "MARKER", 62.0f, Theme::bad, "locator.add", "locator", false },
+                            { "LOOP", 48.0f, juce::Colour (activeLoopLine), "looploc.add", "looploc", false },
+                            { "STEM", 48.0f, Theme::stemColour (3), "stemloc.add", "stemloc", false },
+                            { "NOTE", 48.0f, Theme::text, "note.add", "note", false },
+                            { pending ? "SKIP TO" : "SKIP", pending ? 60.0f : 48.0f, skipColour, "skip.set", "skip", pending } };
         float marksW = 0.0f;
-        for (auto& m : marks) marksW += m.w + 4.0f;
-        auto marksArea = r.removeFromRight (marksW - 4.0f);
-        r.removeFromRight (14.0f);
-        paintSectionDivider (g, r.getRight() + 7.0f, r);
-        for (auto& m : marks)
-        {
-            chip (g, marksArea.removeFromLeft (m.w), m.text, m.lit, m.c, m.id);
-            marksArea.removeFromLeft (4.0f);
-        }
+        for (auto& m : marks) marksW += m.w + 44.0f + 6.0f;
+        const float fixedRight = 14.0f + 176.0f + 14.0f + 80.0f + 14.0f + marksW;
+        const float gw = juce::jlimit (58.0f, 100.0f, (r.getWidth() - fixedRight - 3 * 8.0f) / 4.0f);
 
-        // previous / next marker (hot cues and locators), when stopped - as on PLAY
-        {
-            auto nav = r.removeFromRight (98.0f);
-            r.removeFromRight (14.0f);
-            paintSectionDivider (g, r.getRight() + 7.0f, r);
-            const bool canCall = track != nullptr && ! st.playing.load();
-            const auto mc = canCall ? Theme::bad : Theme::textFaint;
-            auto prev = nav.removeFromLeft (24.0f);
-            auto next = nav.removeFromRight (24.0f);
-            chip (g, prev, {}, false, mc, "mark.prev");
-            chip (g, next, {}, false, mc, "mark.next");
-            paintMarkerNavIcon (g, prev, -1, canCall ? psyched::Colours::chipInk : Theme::textFaint);
-            paintMarkerNavIcon (g, next, 1, canCall ? psyched::Colours::chipInk : Theme::textFaint);
-            psyched::paintLabel (g, "Marker", nav, juce::Justification::centred, Theme::textDim, 9.5f);
-        }
-
-        // beat jumps: triangles either side of the size, like PLAY
         const std::pair<int, const char*> sizes[] = { { 1, "1 BEAT" }, { 4, "1 BAR" }, { 8, "2 BARS" }, { 16, "4 BARS" } };
-        const float gw = juce::jlimit (60.0f, 104.0f, (r.getWidth() - 3 * 8.0f) / 4.0f);
         for (int k = 0; k < 4; ++k)
         {
             auto grp = r.removeFromLeft (gw);
             if (k < 3) r.removeFromLeft (8.0f);
-            auto back = grp.removeFromLeft (22.0f).reduced (0.0f, 2.0f);
-            auto fwd = grp.removeFromRight (22.0f).reduced (0.0f, 2.0f);
-            for (auto [b, left] : { std::pair<juce::Rectangle<float>, bool> { back, true }, { fwd, false } })
-            {
-                auto t = b.reduced (2.0f, 1.0f);
-                juce::Path tri;
-                if (left) tri.addTriangle (t.getRight(), t.getY(), t.getRight(), t.getBottom(), t.getX(), t.getCentreY());
-                else      tri.addTriangle (t.getX(), t.getY(), t.getX(), t.getBottom(), t.getRight(), t.getCentreY());
-                const bool held = heldAction == juce::String ("jump.") + (left ? "back." : "fwd.") + juce::String (sizes[k].first);
-                g.setColour (Theme::sync.withAlpha (held ? 0.7f : 0.28f));
-                g.fillPath (tri);
-                g.setColour (Theme::sync);
-                g.strokePath (tri, juce::PathStrokeType (1.2f));
-            }
-            regions.push_back ({ back, "jump.back." + juce::String (sizes[k].first), 0 });
-            regions.push_back ({ fwd, "jump.fwd." + juce::String (sizes[k].first), 0 });
-            psyched::paintChip (g, grp.reduced (3.0f, 2.0f), sizes[k].second, Theme::sync, psyched::ChipState::off);
+            triButton (grp.removeFromLeft (22.0f), true, Theme::sync, "jump.back." + juce::String (sizes[k].first));
+            triButton (grp.removeFromRight (22.0f), false, Theme::sync, "jump.fwd." + juce::String (sizes[k].first));
+            psyched::paintChip (g, grp.reduced (3.0f, 0.0f), sizes[k].second, Theme::sync, psyched::ChipState::off);
+        }
+
+        // loop: < size > IN OUT RE (as on PLAY)
+        r.removeFromLeft (14.0f);
+        paintSectionDivider (g, r.getX() - 7.0f, r);
+        {
+            const auto sizeText = loopBeats >= 1.0 ? juce::String ((int) std::lround (loopBeats)) : "1/" + juce::String ((int) std::lround (1.0 / loopBeats));
+            chip (g, r.removeFromLeft (22.0f), "<", false, Theme::accent, "loopsize.halve");
+            chip (g, r.removeFromLeft (44.0f).reduced (1.0f, 0.0f), sizeText, st.loopActive.load(), Theme::accent, "loop.toggle");
+            chip (g, r.removeFromLeft (22.0f), ">", false, Theme::accent, "loopsize.double");
+            r.removeFromLeft (4.0f);
+            const bool hasLoop = Deck::isLoopSet (st.loopInSec.load()) && st.loopOutSec.load() > st.loopInSec.load();
+            chip (g, r.removeFromLeft (26.0f), "IN", Deck::isLoopSet (st.loopInSec.load()) && ! hasLoop, Theme::accent, "loop.in");
+            chip (g, r.removeFromLeft (32.0f).reduced (1.0f, 0.0f), "OUT", st.loopActive.load(), Theme::accent, "loop.out");
+            chip (g, r.removeFromLeft (26.0f), "RE", hasLoop && st.loopActive.load(), Theme::accent, "loop.reloop");
+        }
+
+        // previous / next of any marker (hot cues and markers), when stopped - as on PLAY
+        r.removeFromLeft (14.0f);
+        paintSectionDivider (g, r.getX() - 7.0f, r);
+        {
+            const bool canCall = track != nullptr && ! st.playing.load();
+            const auto mc = canCall ? Theme::bad : Theme::textFaint;
+            triButton (r.removeFromLeft (22.0f), true, mc, "mark.prev");
+            psyched::paintLabel (g, "All", r.removeFromLeft (36.0f), juce::Justification::centred, Theme::textDim, 10.5f);
+            triButton (r.removeFromLeft (22.0f), false, mc, "mark.next");
+        }
+
+        // the marking buttons, each between arrows to the previous / next mark of its kind
+        r.removeFromLeft (14.0f);
+        paintSectionDivider (g, r.getX() - 7.0f, r);
+        for (auto& m : marks)
+        {
+            triButton (r.removeFromLeft (22.0f), true, m.c, juce::String ("nav.prev.") + m.nav);
+            chip (g, r.removeFromLeft (m.w).reduced (1.0f, 0.0f), m.text, m.lit, m.c, m.id);
+            triButton (r.removeFromLeft (22.0f), false, m.c, juce::String ("nav.next.") + m.nav);
+            r.removeFromLeft (6.0f);
         }
     }
 
-    // --- Transport + stems: CUE PLAY | loop | resonance + stems, like PLAY --------------------
+    // --- Transport + stems: CUE PLAY | track skip, search | stem switch, resonance, stems | KEYS, zoom, notes --------
     {
         auto r = rowControls.toFloat();
         const bool playing = st.playing.load();
+        auto vfit = [] (juce::Rectangle<float> b) { return b.withSizeKeepingCentre (b.getWidth(), juce::jmin (b.getHeight(), 24.0f)); };
         chip (g, r.removeFromLeft (58.0f).reduced (0.0f, 2.0f), "CUE", loaded && ! playing, Theme::accent, "cue");
         r.removeFromLeft (6.0f);
         {
@@ -397,19 +416,57 @@ void PrepView::paint (juce::Graphics& g)
         }
         r.removeFromLeft (14.0f);
         paintSectionDivider (g, r.getX() - 7.0f, r);
-        auto vfit = [] (juce::Rectangle<float> b) { return b.withSizeKeepingCentre (b.getWidth(), juce::jmin (b.getHeight(), 24.0f)); };
-        const auto sizeText = loopBeats >= 1.0 ? juce::String ((int) std::lround (loopBeats)) : "1/" + juce::String ((int) std::lround (1.0 / loopBeats));
-        chip (g, vfit (r.removeFromLeft (22.0f)), "<", false, Theme::accent, "loopsize.halve");
-        chip (g, vfit (r.removeFromLeft (44.0f)).reduced (1.0f, 0.0f), sizeText, st.loopActive.load(), Theme::accent, "loop.toggle");
-        chip (g, vfit (r.removeFromLeft (22.0f)), ">", false, Theme::accent, "loopsize.double");
-        r.removeFromLeft (4.0f);
-        const bool hasLoop = st.loopInSec.load() >= 0.0 && st.loopOutSec.load() > st.loopInSec.load();
-        chip (g, vfit (r.removeFromLeft (26.0f)), "IN", st.loopInSec.load() >= 0.0 && ! hasLoop, Theme::accent, "loop.in");
-        chip (g, vfit (r.removeFromLeft (32.0f)).reduced (1.0f, 0.0f), "OUT", st.loopActive.load(), Theme::accent, "loop.out");
-        chip (g, vfit (r.removeFromLeft (26.0f)), "RE", hasLoop && st.loopActive.load(), Theme::accent, "loop.reloop");
+        {
+            // track skip (previous / next track in the browser list), search (fast through the track while held)
+            auto icon = [&] (juce::Rectangle<float> b, int dir, bool bar, bool lit, juce::Colour c, const juce::String& id)
+            {
+                chip (g, b, {}, lit, c, id);
+                auto t = b.reduced (b.getWidth() * 0.22f, b.getHeight() * 0.28f);
+                const float w = t.getWidth() / (bar ? 2.6f : 2.0f);
+                juce::Path pth;
+                for (int k = 0; k < 2; ++k)
+                {
+                    const float x0 = dir > 0 ? t.getX() + k * w : t.getRight() - k * w;
+                    pth.addTriangle (x0, t.getY(), x0, t.getBottom(), x0 + dir * w, t.getCentreY());
+                }
+                if (bar) pth.addRectangle (dir > 0 ? juce::Rectangle<float> (t.getRight() - 1.6f, t.getY(), 1.6f, t.getHeight())
+                                                   : juce::Rectangle<float> (t.getX(), t.getY(), 1.6f, t.getHeight()));
+                g.setColour (lit ? c : psyched::Colours::chipInk);
+                g.fillPath (pth);
+            };
+            icon (vfit (r.removeFromLeft (28.0f)), -1, true, false, Theme::text, "track.prev"); r.removeFromLeft (2.0f);
+            icon (vfit (r.removeFromLeft (28.0f)), 1, true, false, Theme::text, "track.next"); r.removeFromLeft (6.0f);
+            icon (vfit (r.removeFromLeft (28.0f)), -1, false, st.searchDir.load() < 0, Theme::sync, "search.back"); r.removeFromLeft (2.0f);
+            icon (vfit (r.removeFromLeft (28.0f)), 1, false, st.searchDir.load() > 0, Theme::sync, "search.fwd");
+        }
+
+        // right end: the notes box, zoom, KEYS
+        auto notes = r.removeFromRight (juce::jlimit (90.0f, 260.0f, r.getWidth() * 0.22f));
+        r.removeFromRight (14.0f);
+        paintSectionDivider (g, r.getRight() + 7.0f, r);
+        {
+            auto zoom = r.removeFromRight (82.0f);
+            const double vis = waves.getVisibleSeconds();
+            chip (g, vfit (zoom.removeFromLeft (26.0f)), "-", false, Theme::sync, "zoom.out");
+            psyched::paintLabel (g, juce::String (vis, vis < 10.0 ? 1 : 0) + "s", zoom.removeFromLeft (30.0f), juce::Justification::centred, Theme::textDim, 10.5f);
+            chip (g, vfit (zoom.removeFromLeft (26.0f)), "+", false, Theme::sync, "zoom.in");
+            r.removeFromRight (6.0f);
+            chip (g, vfit (r.removeFromRight (50.0f)), "KEYS", keysShown, Theme::warn, "keys");   // the keyboard, to play over the track
+        }
+        r.removeFromRight (14.0f);
+        paintSectionDivider (g, r.getRight() + 7.0f, r);
+        paintNotesBox (g, notes);
+
+        // stems: the VOLUME / FILTER switch (all four stems' controls), the resonance knob, each stem's volume over its filter
         r.removeFromLeft (14.0f);
         paintSectionDivider (g, r.getX() - 7.0f, r);
-        paintStems (g, rowStems.toFloat());
+        {
+            const bool filt = st.stemMode[0].load() == 1;
+            chip (g, vfit (r.removeFromLeft (46.0f)), filt ? "FILTER" : "VOLUME", filt, Theme::sync, "stemmode.toggle");
+            r.removeFromLeft (6.0f);
+        }
+        rowStems = r.toNearestInt();
+        paintStems (g, r);
     }
 
     // --- Hot cue pads ------------------------------------------------------------------
@@ -450,33 +507,71 @@ void PrepView::paint (juce::Graphics& g)
         }
     }
 
-    // --- Beat grid editor -----------------------------------------------------------------
+    // --- Beat grid editor: grid shift arrows | downbeats | BPM, /2, x2, TAP | MORE, UNDO, RESET ----------
     {
         auto r = rowGrid.toFloat();
         psyched::paintLabel (g, "Grid", r.removeFromLeft (36.0f), juce::Justification::centredLeft);
-        struct B { const char* label; const char* action; float w; };
-        const B buttons[] = { { "<10ms", "shift.back10", 1.0f }, { "<1ms", "shift.back1", 1.0f }, { "1ms>", "shift.fwd1", 1.0f },
-                              { "10ms>", "shift.fwd10", 1.0f }, { "PHRASE DOWNBEAT", "phrasedownbeat", 2.3f }, { "DOWNBEAT", "downbeat", 1.4f },
-                              { "-0.1", "bpm.down", 0.9f }, { "-.01", "bpm.downfine", 0.9f }, { "BPM", "", 1.6f },
-                              { "+.01", "bpm.upfine", 0.9f }, { "+0.1", "bpm.up", 0.9f }, { "/2", "halve", 0.7f },
-                              { "x2", "double", 0.7f }, { "TAP", "tap", 0.9f }, { "MORE", "more", 1.0f }, { "UNDO", "undo", 1.0f }, { "RESET", "reset", 1.0f } };
-        float total = 0.0f;
-        for (auto& b : buttons) total += b.w;
-        const float gap = 3.0f, unit = (r.getWidth() - gap * 16.0f) / total;
-        float x = r.getX();
-        for (auto& b : buttons)
+        // shift: arrows like the jump buttons, a double arrow 10 ms, a single one 1 ms, "GRID SHIFT" between
+        auto shiftBtn = [&] (juce::Rectangle<float> b, bool left, bool big, const juce::String& id)
         {
-            auto br = juce::Rectangle<float> (x, r.getY(), unit * b.w, r.getHeight());
-            x += unit * b.w + gap;
-            if (juce::String (b.action).isEmpty())
+            auto t = b.reduced (2.0f, 2.0f);
+            juce::Path p;
+            const int n = big ? 2 : 1;
+            const float w = t.getWidth() / (float) n;
+            for (int k = 0; k < n; ++k)
             {
-                const double bpm = editor.currentBpm (deckIndex);
-                psyched::paintChip (g, br, bpm > 0 ? juce::String (bpm, 2) : juce::String ("BPM"), Theme::warn, psyched::ChipState::on);
-                regions.push_back ({ br, "setbpm", 5 });
-                continue;
+                auto s = juce::Rectangle<float> (t.getX() + w * (float) k, t.getY(), w, t.getHeight());
+                if (left) p.addTriangle (s.getRight(), s.getY(), s.getRight(), s.getBottom(), s.getX(), s.getCentreY());
+                else      p.addTriangle (s.getX(), s.getY(), s.getX(), s.getBottom(), s.getRight(), s.getCentreY());
             }
-            chip (g, br, b.label, false, Theme::warn, "grid." + juce::String (b.action));
+            g.setColour (Theme::warn.withAlpha (heldAction == id ? 0.7f : 0.28f));
+            g.fillPath (p);
+            g.setColour (Theme::warn);
+            g.strokePath (p, juce::PathStrokeType (1.2f));
+            regions.push_back ({ b, id, 0 });
+        };
+        shiftBtn (r.removeFromLeft (30.0f), true, true, "grid.shift.back10");
+        r.removeFromLeft (4.0f);
+        shiftBtn (r.removeFromLeft (20.0f), true, false, "grid.shift.back1");
+        psyched::paintLabel (g, "Grid shift", r.removeFromLeft (84.0f), juce::Justification::centred, Theme::textDim, 10.5f);
+        shiftBtn (r.removeFromLeft (20.0f), false, false, "grid.shift.fwd1");
+        r.removeFromLeft (4.0f);
+        shiftBtn (r.removeFromLeft (30.0f), false, true, "grid.shift.fwd10");
+        r.removeFromLeft (14.0f);
+        paintSectionDivider (g, r.getX() - 7.0f, r);
+
+        // the two downbeat buttons, one width: just wide enough for PHRASE DOWNBEAT
+        const float dw = psyched::Fonts::chip (juce::jlimit (10.5f, 13.5f, r.getHeight() * 0.48f)).getStringWidthFloat ("PHRASE DOWNBEAT") + 18.0f;
+        chip (g, r.removeFromLeft (dw), "PHRASE DOWNBEAT", false, Theme::warn, "grid.phrasedownbeat");
+        r.removeFromLeft (4.0f);
+        chip (g, r.removeFromLeft (dw), "DOWNBEAT", false, Theme::warn, "grid.downbeat");
+        r.removeFromLeft (14.0f);
+        paintSectionDivider (g, r.getX() - 7.0f, r);
+
+        // BPM (click to type it), half / double, tap
+        {
+            auto br = r.removeFromLeft (76.0f);
+            const double bpm = editor.currentBpm (deckIndex);
+            psyched::paintChip (g, br, bpm > 0 ? juce::String (bpm, 2) : juce::String ("BPM"), Theme::warn, psyched::ChipState::on);
+            regions.push_back ({ br, "setbpm", 5 });
         }
+        r.removeFromLeft (4.0f);
+        chip (g, r.removeFromLeft (32.0f), "/2", false, Theme::warn, "grid.halve");
+        r.removeFromLeft (4.0f);
+        chip (g, r.removeFromLeft (32.0f), "x2", false, Theme::warn, "grid.double");
+        r.removeFromLeft (4.0f);
+        chip (g, r.removeFromLeft (46.0f), "TAP", false, Theme::warn, "grid.tap");
+        r.removeFromLeft (14.0f);
+        paintSectionDivider (g, r.getX() - 7.0f, r);
+
+        // more, undo, reset: on the right
+        const float ew = juce::jlimit (50.0f, 70.0f, (r.getWidth() - 8.0f) / 3.0f);
+        auto right = r.removeFromRight (ew * 3.0f + 8.0f);
+        chip (g, right.removeFromLeft (ew), "MORE", false, Theme::warn, "grid.more");
+        right.removeFromLeft (4.0f);
+        chip (g, right.removeFromLeft (ew), "UNDO", false, Theme::warn, "grid.undo");
+        right.removeFromLeft (4.0f);
+        chip (g, right, "RESET", false, Theme::warn, "grid.reset");
     }
 
     paintList (g, listArea.toFloat());
@@ -539,8 +634,12 @@ std::vector<PrepView::ListEntry> PrepView::listEntries() const
     }
     else if (listTab == 1)
     {
+        // all 8 slots (A-H, empty ones too: kind 8) to rearrange them, or just the set ones
         for (int i = 0; i < 8; ++i)
+        {
             if (st.hotStart[(size_t) i].load() >= 0.0) v.push_back ({ st.hotStart[(size_t) i].load(), 2, i });
+            else if (showAllHot) v.push_back ({ -1.0, 8, i });
+        }
     }
     else
     {
@@ -656,6 +755,13 @@ void PrepView::paintList (juce::Graphics& g, juce::Rectangle<float> r)
         chip (g, add, "+ ADD AT PLAYHEAD...", false, Theme::bad, "locator.addmenu");
         r.removeFromBottom (6.0f);
     }
+    else if (listTab == 1 && track != nullptr)
+    {
+        // all 8 slots, to drag them into a new order (onto a used slot: the two swap); click again to fold back
+        auto add = r.removeFromBottom (26.0f);
+        chip (g, add, showAllHot ? "DONE - SHOW SET HOT CUES ONLY" : "SHOW ALL 8 SLOTS (DRAG TO REORDER)", showAllHot, Theme::good, "hotlist.all");
+        r.removeFromBottom (6.0f);
+    }
 
     const auto& st = deck().state();
     const auto entries = listEntries();
@@ -664,7 +770,7 @@ void PrepView::paintList (juce::Graphics& g, juce::Rectangle<float> r)
     for (auto it = selection.begin(); it != selection.end();)
         it = std::any_of (entries.begin(), entries.end(), [&] (auto& e) { return e.kind == it->first && e.index == it->second; })
            ? std::next (it) : selection.erase (it);
-    if (entries.empty())
+    if (entries.empty() && ! (listTab == 1 && showAllHot))
     {
         const char* empty[] = { "Nothing yet. MARKER adds a marker (or a loop marker when a loop is set at the playhead); "
                                 "SKIP once, then again, adds a skip.",
@@ -706,6 +812,36 @@ void PrepView::paintList (juce::Graphics& g, juce::Rectangle<float> r)
             g.fillRect (row.getX(), row.getY(), 2.0f, row.getHeight());
         }
         const auto key = juce::String (e.kind) + ":" + juce::String (e.index);
+        if (dragHot >= 0 && dragHotTarget == e.index && listTab == 1)
+        {
+            g.setColour (Theme::good.withAlpha (0.25f));
+            g.fillRect (row);
+            g.setColour (Theme::good);
+            g.drawRect (row, 1.0f);
+        }
+        if (listTab == 1 && showAllHot)
+        {
+            // grip: drag the slot onto another (a used one swaps with it)
+            auto grip = row.removeFromLeft (12.0f);
+            regions.push_back ({ grip, "hgrip:" + juce::String (e.index), 18 });
+            g.setColour (grip.contains (getMouseXYRelative().toFloat()) || dragHot == e.index ? Theme::good : Theme::textFaint);
+            for (int gy = 0; gy < 3; ++gy)
+                for (int gx = 0; gx < 2; ++gx)
+                    g.fillRect (grip.getX() + 3.0f + (float) gx * 4.0f, grip.getCentreY() - 5.0f + (float) gy * 4.0f, 2.0f, 2.0f);
+        }
+        if (e.kind == 8)
+        {
+            // an empty slot
+            auto icon = row.removeFromLeft (28.0f).reduced (4.0f, 4.0f);
+            g.setColour (Theme::line);
+            g.drawRect (icon, 1.0f);
+            g.setColour (Theme::textFaint);
+            g.setFont (Theme::font (11.0f, true));
+            g.drawText (juce::String::charToString ((juce::juce_wchar) ('A' + e.index)), icon, juce::Justification::centred);
+            g.setFont (Theme::font (12.5f));
+            g.drawText ("empty", row.withTrimmedLeft (6.0f), juce::Justification::centredLeft, true);
+            continue;
+        }
         regions.push_back ({ row, key, 4 });
 
         // x on the far right deletes the entry
@@ -853,6 +989,16 @@ void PrepView::paintList (juce::Graphics& g, juce::Rectangle<float> r)
                     g.fillRect (icon.getX(), icon.getBottom() + 1.0f, icon.getWidth(), 2.0f);
                 }
                 const double beats = bpm > 0.0 ? (en - s) * bpm / 60.0 : 0.0;
+                // < > halve / double the loop's length (as hot loops)
+                {
+                    auto dbl = row.removeFromRight (20.0f).reduced (1.0f, 4.0f);
+                    auto hlv = row.removeFromRight (20.0f).reduced (1.0f, 4.0f);
+                    row.removeFromRight (2.0f);
+                    chip (g, hlv, "<", false, Theme::accent, {});
+                    chip (g, dbl, ">", false, Theme::accent, {});
+                    regions.push_back ({ hlv, "ll:" + juce::String (e.index) + ":0.5", 16 });
+                    regions.push_back ({ dbl, "ll:" + juce::String (e.index) + ":2", 16 });
+                }
                 detail = (mode == 1 ? "active " : mode == 2 ? "cycle " : "loop ")
                        + (beats > 0.0 ? beatsText (beats) + " beats" : formatTime (en - s));
             }
@@ -917,9 +1063,11 @@ const PrepView::Region* PrepView::regionAt (juce::Point<float> p) const
 
 void PrepView::action (const juce::String& id, bool down)
 {
+    if (keyIntercept && keyIntercept ("prep." + id, down)) return;   // KEY MAP: this button is being given a key
     using C = Deck::Cmd;
     const auto& st = deck().state();
     if (id == "cue") { post (C::cue, 0.0, 0, down); return; }
+    if (id == "search.back" || id == "search.fwd") { post (C::search, down ? (id == "search.fwd" ? 1.0 : -1.0) : 0.0); return; }
     if (id.startsWith ("hot."))
     {
         const int i = id.fromFirstOccurrenceOf (".", false, false).getIntValue();
@@ -927,6 +1075,7 @@ void PrepView::action (const juce::String& id, bool down)
         return;
     }
     if (! down) return;
+    if (id == "hotlist.all") { showAllHot = ! showAllHot; listScroll = 0; repaint(); return; }
     if (id.startsWith ("tab.")) { listTab = id.getTrailingIntValue(); listScroll = 0; selection.clear(); anchor = { -1, -1 }; repaint(); return; }
     if (track == nullptr && ! id.startsWith ("zoom.")) return;
     if (id.startsWith ("loopmode."))
@@ -957,6 +1106,18 @@ void PrepView::action (const juce::String& id, bool down)
     else if (id == "loop.in") post (C::loopIn);
     else if (id == "loop.out") post (C::loopOut);
     else if (id == "loop.reloop") post (C::reloopExit);
+    else if (id == "stemmode.toggle")
+    {
+        const int mode = st.stemMode[0].load() == 1 ? 0 : 1;
+        post (C::stemMode, (double) mode, -1);
+        if (onStemModeChanged) onStemModeChanged (-1, mode);
+    }
+    else if (id == "track.prev" || id == "track.next")
+    {
+        if (id == "track.prev" && st.positionSec.load() > 3.0) { post (C::seekSeconds, 0.0); return; }
+        if (onTrackSkip) onTrackSkip (id == "track.next" ? 1 : -1);
+    }
+    else if (id.startsWith ("nav.")) navigateMarks (id.fromFirstOccurrenceOf ("nav.", false, false).fromFirstOccurrenceOf (".", false, false), id.startsWith ("nav.next."));
     else if (id == "mark.prev") post (C::memoryCuePrev);
     else if (id == "mark.next") post (C::memoryCueNext);
     else if (id.startsWith ("jump."))
@@ -983,11 +1144,18 @@ void PrepView::action (const juce::String& id, bool down)
 
 juce::MouseCursor PrepView::getMouseCursor()
 {
+    if (resizingOverview || overviewEdge().contains (getMouseXYRelative())) return juce::MouseCursor::UpDownResizeCursor;
     return listEdge.contains (getMouseXYRelative()) || resizingList ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor;
 }
 
 void PrepView::mouseDown (const juce::MouseEvent& e)
 {
+    if (overviewEdge().contains (e.getPosition()) && ! e.mods.isPopupMenu())
+    {
+        resizingOverview = true;
+        resizeStartH = rowOverview.getHeight();
+        return;
+    }
     if (listEdge.contains (e.getPosition()) && ! e.mods.isPopupMenu())
     {
         resizingList = true;
@@ -1042,6 +1210,12 @@ void PrepView::mouseDown (const juce::MouseEvent& e)
         dragFilter = stem;
         return;
     }
+    if (r->kind == 18 && ! e.mods.isPopupMenu())
+    {
+        dragHot = r->action.fromFirstOccurrenceOf (":", false, false).getIntValue();
+        dragHotTarget = -1;
+        return;
+    }
     if (r->kind == 10 && ! e.mods.isPopupMenu())
     {
         // start dragging a phrase to a new place in the play order
@@ -1054,7 +1228,7 @@ void PrepView::mouseDown (const juce::MouseEvent& e)
         if (! e.mods.isPopupMenu())
         {
             const auto parts = juce::StringArray::fromTokens (r->action, ":", "");
-            post (Deck::Cmd::hotLoopScale, parts[2].getDoubleValue(), parts[1].getIntValue());
+            post (parts[0] == "ll" ? Deck::Cmd::locatorLoopScale : Deck::Cmd::hotLoopScale, parts[2].getDoubleValue(), parts[1].getIntValue());
         }
         return;
     }
@@ -1184,6 +1358,14 @@ void PrepView::mouseDown (const juce::MouseEvent& e)
 
 void PrepView::mouseDrag (const juce::MouseEvent& e)
 {
+    if (dragHot >= 0)
+    {
+        // the slot under the mouse
+        const int row = listScroll + (int) std::floor ((e.position.y - listRowsTop) / listRowH);
+        const int t = row >= 0 && row < (int) shownEntries.size() && listArea.contains (e.getPosition()) ? shownEntries[(size_t) row].index : -1;
+        if (t != dragHotTarget) { dragHotTarget = t; repaint (listArea); }
+        return;
+    }
     if (dragPhrase >= 0)
     {
         // where the dragged phrase would land in the play order (row boundary nearest the mouse)
@@ -1211,6 +1393,14 @@ void PrepView::mouseDrag (const juce::MouseEvent& e)
                 deck().post (Deck::Cmd::stemGain, stemVolumeAt (rg.r, e.position.x), dragStem);
         return;
     }
+    if (resizingOverview)
+    {
+        overviewHeight = juce::jlimit (30, 300, resizeStartH + e.getDistanceFromDragStartY());
+        overviewWidth = 0;
+        resized();
+        repaint();
+        return;
+    }
     if (resizingList)
     {
         listWidth = juce::jlimit (200, juce::jmax (200, getWidth() - 520), resizeStartWidth - (e.x - resizeStartX));
@@ -1234,6 +1424,14 @@ void PrepView::mouseUp (const juce::MouseEvent& e)
         dragStem = -1;
         return;
     }
+    if (dragHot >= 0)
+    {
+        const int from = dragHot, to = dragHotTarget;
+        dragHot = dragHotTarget = -1;
+        if (to >= 0 && to != from) editor.moveHotCue (deckIndex, from, to);
+        repaint (listArea);
+        return;
+    }
     if (dragPhrase >= 0)
     {
         const int dragged = dragPhrase, target = dragTarget;
@@ -1253,6 +1451,12 @@ void PrepView::mouseUp (const juce::MouseEvent& e)
         order.insert (order.begin() + at, moving);
         reps.insert (reps.begin() + at, movingReps);
         setPlayOrder (order, reps);
+        return;
+    }
+    if (resizingOverview)
+    {
+        resizingOverview = false;
+        if (onOverviewHeightChanged) onOverviewHeightChanged (overviewHeight);
         return;
     }
     if (resizingList)
@@ -2416,6 +2620,70 @@ void PrepView::showEditVersionMenu (juce::Rectangle<float> area)
         }
         else if (r >= 10) ed.applyEditVersion (deckIndex, r - 10);
     });
+}
+
+void PrepView::navigateMarks (const juce::String& kind, bool forward)
+{
+    // to the previous / next mark of one kind: markers, loop markers, stem markers, notes, skips
+    if (track == nullptr) return;
+    const auto& st = deck().state();
+    std::vector<double> times;
+    if (kind == "locator" || kind == "looploc")
+        for (int i = 0; i < juce::jmin (st.numLocators.load(), Deck::maxLocators); ++i)
+        {
+            const bool loop = st.locEnd[(size_t) i].load() > st.locStart[(size_t) i].load();
+            if (loop == (kind == "looploc")) times.push_back (st.locStart[(size_t) i].load());
+        }
+    else if (kind == "stemloc") for (auto& l : track->stemLocs) times.push_back (l.timeSec);
+    else if (kind == "note") for (auto& n : track->notes) times.push_back (n.timeSec);
+    else if (kind == "skip")
+        for (int i = 0; i < juce::jmin (st.numSkips.load(), Deck::maxSkips); ++i) times.push_back (st.skipFrom[(size_t) i].load());
+    const double now = st.positionSec.load();
+    double best = forward ? 1.0e12 : -1.0e12;
+    for (double t : times)
+    {
+        if (forward && t > now + 0.05 && t < best) best = t;
+        if (! forward && t < now - 0.05 && t > best) best = t;
+    }
+    if (std::abs (best) < 1.0e11) post (Deck::Cmd::seekSeconds, best);
+}
+
+const NoteLocator* PrepView::noteShowing (double pos) const
+{
+    if (track == nullptr) return nullptr;
+    const NoteLocator* found = nullptr;
+    for (auto& n : track->notes)
+    {
+        const bool beforeNext = &n == &track->notes.back() || pos < (&n + 1)->timeSec - (&n + 1)->leadSec;
+        if (pos >= n.timeSec - n.leadSec && (n.showSec <= 0.0 ? beforeNext : pos <= n.timeSec + n.showSec)) found = &n;
+    }
+    return found;
+}
+
+void PrepView::paintNotesBox (juce::Graphics& g, juce::Rectangle<float> r)
+{
+    // as on PLAY: shows note markers as playback comes up to them
+    r = r.withSizeKeepingCentre (r.getWidth(), juce::jmin (r.getHeight(), 26.0f));
+    if (r.getWidth() < 60.0f) return;
+    const auto& st = deck().state();
+    auto* n = noteShowing (st.positionSec.load());
+    g.setColour (n != nullptr ? psyched::Colours::void_ : Theme::panel);
+    g.fillRect (r);
+    g.setColour (n != nullptr ? n->colour : Theme::line);
+    g.drawRect (r, 1.0f);
+    if (n == nullptr)
+    {
+        psyched::paintLabel (g, "NOTES", r.reduced (8.0f, 0.0f), juce::Justification::centredLeft, Theme::textFaint, 10.0f);
+        return;
+    }
+    g.fillRect (r.removeFromLeft (4.0f));
+    r.removeFromLeft (6.0f);
+    const double until = n->timeSec - st.positionSec.load();
+    g.setFont (psyched::Fonts::mono (10.5f, true));
+    g.drawText (until > 0.05 ? "IN " + juce::String (until, 1) + "s" : juce::String ("NOTE"), r.removeFromLeft (56.0f), juce::Justification::centredLeft);
+    g.setColour (Theme::text);
+    g.setFont (Theme::font (13.0f, true));
+    g.drawText (n->text, r.reduced (2.0f, 0.0f), juce::Justification::centredLeft, true);
 }
 
 void PrepView::addNoteAtPlayhead()

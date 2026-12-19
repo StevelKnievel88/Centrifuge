@@ -104,6 +104,19 @@ public:
         foldSkips.setButtonText ("Edited view on every deck: waveforms show the track as it will play (each deck's EDITED chip switches its own)");
         foldSkips.setToggleState (settings.editView[0] && settings.editView[1] && settings.editView[2], juce::dontSendNotification);
         foldSkips.onClick = [this] { const bool on = foldSkips.getToggleState(); settings.editView = { on, on, on }; onChanged(); };
+        // phrases: any mix of bars, a tint behind the waveform, the waveform in their colours
+        add (&phraseBars, 28, {});
+        phraseBars.setButtonText ("Phrases: bars along the bottom of the waveforms");
+        phraseBars.setToggleState (settings.phraseBarsOn, juce::dontSendNotification);
+        phraseBars.onClick = [this] { settings.phraseBarsOn = phraseBars.getToggleState(); onChanged(); };
+        add (&phraseTintOn, 28, {});
+        phraseTintOn.setButtonText ("Phrases: their colour tints the background behind the waveform");
+        phraseTintOn.setToggleState (settings.phraseTintOn, juce::dontSendNotification);
+        phraseTintOn.onClick = [this] { settings.phraseTintOn = phraseTintOn.getToggleState(); onChanged(); };
+        add (&phraseWaveOn, 28, {});
+        phraseWaveOn.setButtonText ("Phrases: the waveform itself in each phrase's colour");
+        phraseWaveOn.setToggleState (settings.phraseWaveOn, juce::dontSendNotification);
+        phraseWaveOn.onClick = [this] { settings.phraseWaveOn = phraseWaveOn.getToggleState(); onChanged(); };
         add (&markerSize, 28, "Overview marker size (%)");
         setupSlider (markerSize, 75.0, 300.0, 5.0, settings.markerScale * 100.0);
         markerSize.onValueChange = [this] { settings.markerScale = (float) markerSize.getValue() / 100.0f; onChanged(); };
@@ -325,6 +338,12 @@ public:
 
         addSection ("KEYBOARD SHORTCUTS");
         add (&keysView, keysView.preferredHeight(), {});
+        keysView.onHeightChanged = [this]
+        {
+            for (auto& row : rows) if (row.comp == &keysView) row.height = keysView.preferredHeight();
+            setSize (getWidth(), layout (getWidth()));
+            repaint();
+        };
 
         addSection ("STREAMING TO THE XDJ-XZ SCREEN");
         add (&xzScreenOn, 28, {});
@@ -886,6 +905,7 @@ private:
     std::array<VinylRow, 2> vinyl;
     juce::ToggleButton throwOn, autoGain, autoMaster;
     juce::Slider throwSpeed, markerSize, longPress, xzLead;
+    juce::ToggleButton phraseBars, phraseTintOn, phraseWaveOn;
     juce::ComboBox stemFormat;
     juce::TextButton locateLame;
     juce::ToggleButton padColoursOn, jogScreens, xzScreenOn;

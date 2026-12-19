@@ -733,10 +733,17 @@ void BrowserView::paintCell (juce::Graphics& g, int row, int col, int w, int h, 
         case 5:
         {
             s = MusicalKey::display (t.key);
-            // coloured as on the Camelot wheel
+            // green / yellow / red: how it mixes with the master deck's key (the playing deck's, or deck 1's, when none is master);
+            // with nothing to compare against, coloured as on the Camelot wheel
             {
-                const auto wc = MusicalKey::wheelColour (t.key);
-                g.setColour (wc.isTransparent() ? Theme::good : wc);
+                const auto ref = referenceKey ? referenceKey() : juce::String();
+                const int lv = ref.isNotEmpty() ? MusicalKey::mixLevel (MusicalKey::parse (ref), MusicalKey::parse (t.key)) : -1;
+                if (lv >= 0) g.setColour (lv == 0 ? Theme::good : lv == 1 ? Theme::warn : Theme::bad);
+                else
+                {
+                    const auto wc = MusicalKey::wheelColour (t.key);
+                    g.setColour (wc.isTransparent() ? Theme::good : wc);
+                }
             }
             if (t.libraryId != 0)
                 if (const auto* e = KeyOpinions::get (t.libraryId))
@@ -760,15 +767,16 @@ void BrowserView::paintCell (juce::Graphics& g, int row, int col, int w, int h, 
             const int q = stemQualityOf (t);
             if (q >= 0)
             {
-                // The Centrifuge rotor with full tubes: this track's stems are ready - and at what quality.
-                const float sz = juce::jmin ((float) h - 4.0f, 18.0f);
-                CentrifugeRotor::paintRotor (g, juce::Rectangle<float> (4.0f, (float) h * 0.5f - sz * 0.5f, sz, sz),
-                                             0.4f, 0.0f, 1.0f, 0.0f, 0.0f);
+                // this track's stems are ready: their file type and quality (OGG HIGH, MP3 FAST...)
                 const char* names[] = { "FAST", "BETTER", "HIGH", "BEST" };
                 const juce::Colour cols[] = { Theme::textDim, juce::Colour (0xff6e8cff), juce::Colour (0xff2ee6d6), juce::Colour (0xffffd339) };
+                const auto path = t.file.getFullPathName();
+                auto fit = stemFormatCache.find (path);
+                if (fit == stemFormatCache.end()) fit = stemFormatCache.emplace (path, stemManager.cachedFormat (t)).first;
                 g.setColour (cols[juce::jlimit (0, 3, q)]);
                 g.setFont (psyched::Fonts::mono (10.0f, true));
-                g.drawText (names[juce::jlimit (0, 3, q)], juce::Rectangle<int> ((int) sz + 9, 0, w - (int) sz - 10, h), juce::Justification::centredLeft, true);
+                g.drawText ((fit->second.isNotEmpty() ? fit->second + " " : juce::String()) + names[juce::jlimit (0, 3, q)],
+                            juce::Rectangle<int> (6, 0, w - 8, h), juce::Justification::centredLeft, true);
             }
             return;
         }
@@ -1255,6 +1263,7 @@ void BrowserView::timerCallback()
 {
     // Stem cache status can change in the background (batch analysis).
     stemCache.clear();
+    stemFormatCache.clear();
     table.repaint();
     // Column order / widths changed: keep them
     if (onColumnsChanged)

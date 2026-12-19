@@ -65,13 +65,80 @@ juce::String KeyBindings::actionFor (const juce::String& key) const
 
 juce::String KeyBindings::keyFor (const juce::String& action) const
 {
-    for (auto& [k, a] : keys) if (a == action) return k;
+    for (auto& [k, a] : keys) if (a == action) return k.startsWith ("PREP:") ? k.substring (5) : k;
     return {};
+}
+
+const std::vector<ActionDef>& KeyBindings::prepActions()
+{
+    static const std::vector<ActionDef> list = []
+    {
+        std::vector<ActionDef> v;
+        const auto B = ActionKind::button;
+        auto add = [&] (const juce::String& id, const juce::String& label, const juce::String& group) { v.push_back ({ "prep." + id, label, "PREP - " + group, B, 2, false }); };
+        add ("play", "Play / Pause", "Transport");
+        add ("cue", "Cue", "Transport");
+        add ("track.prev", "Track skip back", "Transport");
+        add ("track.next", "Track skip forward", "Transport");
+        add ("search.back", "Search back (while held)", "Transport");
+        add ("search.fwd", "Search forward (while held)", "Transport");
+        for (int h = 0; h < 8; ++h) add ("hot." + juce::String (h), "Hot cue " + juce::String::charToString ((juce::juce_wchar) ('A' + h)), "Hot cues");
+        add ("loop.toggle", "Loop on / off (at the loop size)", "Loops");
+        add ("loopsize.halve", "Loop size / 2", "Loops");
+        add ("loopsize.double", "Loop size x 2", "Loops");
+        add ("loop.in", "Loop in", "Loops");
+        add ("loop.out", "Loop out", "Loops");
+        add ("loop.reloop", "Reloop / exit", "Loops");
+        for (auto [b, n] : { std::pair<int, const char*> { 1, "1 beat" }, { 4, "1 bar" }, { 8, "2 bars" }, { 16, "4 bars" } })
+        {
+            add ("jump.back." + juce::String (b), juce::String ("Beat jump back ") + n, "Loops");
+            add ("jump.fwd." + juce::String (b), juce::String ("Beat jump forward ") + n, "Loops");
+        }
+        add ("locator.add", "Add marker", "Marking");
+        add ("looploc.add", "Add loop marker", "Marking");
+        add ("note.add", "Add note", "Marking");
+        add ("skip.set", "Skip: set start, then end", "Marking");
+        add ("mark.prev", "Previous marker", "Marking");
+        add ("mark.next", "Next marker", "Marking");
+        add ("nav.prev.locator", "Previous marker (markers only)", "Marking");
+        add ("nav.next.locator", "Next marker (markers only)", "Marking");
+        add ("grid.shift.back10", "Grid: move 10 ms earlier", "Grid");
+        add ("grid.shift.back1", "Grid: move 1 ms earlier", "Grid");
+        add ("grid.shift.fwd1", "Grid: move 1 ms later", "Grid");
+        add ("grid.shift.fwd10", "Grid: move 10 ms later", "Grid");
+        add ("grid.downbeat", "Grid: nearest beat is beat 1", "Grid");
+        add ("grid.phrasedownbeat", "Grid: phrase downbeat here", "Grid");
+        add ("grid.tap", "Grid: tap tempo", "Grid");
+        add ("grid.undo", "Grid: undo", "Grid");
+        add ("zoom.in", "Waveform zoom in", "View");
+        add ("zoom.out", "Waveform zoom out", "View");
+        add ("keys", "Keyboard (play over the track) on / off", "View");
+        add ("editview", "Edited view on / off", "View");
+        return v;
+    }();
+    return list;
+}
+
+const ActionDef* KeyBindings::findKeyAction (const juce::String& id)
+{
+    if (isPrep (id))
+    {
+        for (auto& a : prepActions()) if (a.id == id) return &a;
+        return nullptr;
+    }
+    return findAction (id);
+}
+
+void KeyBindings::clearAll()
+{
+    keys.clear();
+    save();
 }
 
 juce::String KeyBindings::bind (const juce::String& action, const juce::String& key)
 {
     if (key.isEmpty() || reserved (key)) return {};
+    if (isPrep (action) && ! key.startsWith ("PREP:")) return bind (action, "PREP:" + key);
     const auto previous = actionFor (key);
     for (auto it = keys.begin(); it != keys.end();)
         it = it->second == action ? keys.erase (it) : std::next (it);
@@ -131,9 +198,19 @@ std::map<juce::String, juce::String> KeyBindings::defaults()
     }
     m["Shift+Left"] = "browse.load1";
     m["Shift+Right"] = "browse.load2";
+    // PREP (while it's showing): deck 1's keys
+    const std::pair<const char*, const char*> prep[] = {
+        { "Space", "play" }, { "Z", "play" }, { "A", "cue" }, { "D", "loop.toggle" }, { "F", "loop.reloop" },
+        { "Shift+D", "loopsize.halve" }, { "Shift+F", "loopsize.double" }, { "Q", "jump.back.4" }, { "W", "jump.fwd.4" },
+        { "E", "locator.add" }, { "R", "mark.prev" }, { "T", "mark.next" }, { "G", "skip.set" }, { "Shift+E", "looploc.add" },
+        { "Shift+G", "note.add" }, { "1", "hot.0" }, { "2", "hot.1" }, { "3", "hot.2" }, { "4", "hot.3" },
+        { "Shift+1", "hot.4" }, { "Shift+2", "hot.5" }, { "Shift+3", "hot.6" }, { "Shift+4", "hot.7" },
+        { "Up", "zoom.in" }, { "Down", "zoom.out" }, { "Left", "grid.shift.back1" }, { "Right", "grid.shift.fwd1" },
+        { "Ctrl+Left", "grid.shift.back10" }, { "Ctrl+Right", "grid.shift.fwd10" }, { "B", "grid.downbeat" } };
+    for (auto& [k, a] : prep) if (m.count (juce::String ("PREP:") + k) == 0) m[juce::String ("PREP:") + k] = juce::String ("prep.") + a;
     // only keep actions this build has
     for (auto it = m.begin(); it != m.end();)
-        it = findAction (it->second) == nullptr ? m.erase (it) : std::next (it);
+        it = findKeyAction (it->second) == nullptr ? m.erase (it) : std::next (it);
     return m;
 }
 
@@ -144,7 +221,12 @@ void KeyBindings::load()
     if (auto* o = juce::JSON::parse (f).getDynamicObject())
     {
         for (auto& p : o->getProperties())
-            if (findAction (p.value.toString()) != nullptr) keys[p.name.toString()] = p.value.toString();
+            if (findKeyAction (p.value.toString()) != nullptr) keys[p.name.toString()] = p.value.toString();
+        // 0.17.17: PREP's default keys arrive in files saved before PREP had its own
+        bool anyPrep = false;
+        for (auto& [k, a] : keys) anyPrep = anyPrep || k.startsWith ("PREP:");
+        if (! anyPrep && ! o->hasProperty ("_prepSeen"))
+            for (auto& [k, a] : defaults()) if (k.startsWith ("PREP:")) keys[k] = a;
         return;
     }
     keys = defaults();
@@ -154,6 +236,7 @@ void KeyBindings::save() const
 {
     auto* o = new juce::DynamicObject();
     for (auto& [k, a] : keys) o->setProperty (k, a);
+    o->setProperty ("_prepSeen", "1");
     AppSettings::folder().getChildFile ("keyboard.json").replaceWithText (juce::JSON::toString (juce::var (o)));
 }
 

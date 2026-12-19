@@ -104,6 +104,18 @@ struct MusicalKey
         return 9;
     }
 
+    /** For the browser: 0 = mixes well (same key, relative, +-1), 1 = can work (+-2, diagonal, energy boost +7), 2 = clash. */
+    static int mixLevel (const MusicalKey& a, const MusicalKey& b) noexcept
+    {
+        if (! a.isValid() || ! b.isValid()) return -1;
+        if (compatibility (a, b) <= 1) return 0;
+        const int na = a.camelotNumber(), nb = b.camelotNumber();
+        const int d = ((nb - na) % 12 + 12) % 12;
+        if (a.minor == b.minor && (d == 2 || d == 10 || d == 7)) return 1;
+        if (a.minor != b.minor && (d == 1 || d == 11)) return 1;
+        return 2;
+    }
+
     /** Smallest key shift (semitones, -6..6) that makes `mine` match or harmonise with `target`. 0 if none needed / possible. */
     static int syncShift (const MusicalKey& mine, const MusicalKey& target)
     {

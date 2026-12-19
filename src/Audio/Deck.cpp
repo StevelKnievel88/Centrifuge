@@ -192,7 +192,11 @@ void Deck::jumpTo (double sec, bool quantized)
         fadeTailLen = fadeLen;
     }
 
-    pos = juce::jlimit (0.0, (double) track->audio->numFrames - 1.0, sec * srcRate);
+    // (into a loop that starts before the audio: as far back as its in point)
+    const double lowest = loopActive && isLoopSet (loopIn) && loopIn < 0.0 ? loopIn * srcRate : 0.0;
+    const double highest = loopActive && isLoopSet (loopIn) && loopOut * srcRate > (double) track->audio->numFrames ? loopOut * srcRate - 1.0
+                                                                                                           : (double) track->audio->numFrames - 1.0;
+    pos = juce::jlimit (lowest, highest, sec * srcRate);
     xfRemain = 0;
     stretchActive = false;
 }
@@ -222,7 +226,7 @@ void Deck::loadTrack (LoadedTrack* t)
     releaseT = 1.0;
     hotPreview = -1;
     loopActive = false;
-    loopIn = loopOut = -1.0;
+    loopIn = loopOut = noLoop;
     endAutoLoop();
     stretchActive = false;
     fadeTailLen = 0;
@@ -267,7 +271,7 @@ bool Deck::loopAtPlayhead (double now) const noexcept
     // Only a loop that's on: after loop exit its in / out are kept for reloop, but a hot cue or marker set there
     // then is an ordinary one.
     juce::ignoreUnused (now);
-    return loopActive && loopIn >= 0.0 && loopOut > loopIn;
+    return loopActive && isLoopSet (loopIn) && loopOut > loopIn;
 }
 
 void Deck::addLocator (double sec, juce::Colour colour, double endSec, int mode, int cycles)
@@ -732,6 +736,29 @@ void Deck::apply (const Command& c)
             }
             break;
 
+        case Cmd::locatorLoopScale:
+            if (c.down && c.index >= 0 && c.index < numLocs && locs[(size_t) c.index].end > locs[(size_t) c.index].start)
+            {
+                auto& l = locs[(size_t) c.index];
+                const double oldEnd = l.end;
+                double newEnd;
+                if (haveGrid)
+                {
+                    const auto& g = track->grid;
+                    const double b0 = g.beatPosition (l.start), beats = g.beatPosition (l.end) - b0;
+                    newEnd = g.timeAtBeat (b0 + juce::jlimit (1.0 / 32.0, 512.0, beats * c.value));
+                }
+                else
+                    newEnd = l.start + juce::jlimit (0.005, 600.0, (l.end - l.start) * c.value);
+                if (newEnd > l.start + 0.001)
+                {
+                    l.end = newEnd;
+                    if (std::abs (loopIn - l.start) < 0.002 && std::abs (loopOut - oldEnd) < 0.002) loopOut = newEnd;   // playing: follows
+                    cueEdited();
+                }
+            }
+            break;
+
         case Cmd::locatorColour:
             if (c.index >= 0 && c.index < numLocs) { locs[(size_t) c.index].colour = (juce::uint32) c.value; cueEdited(); }
             break;
@@ -863,13 +890,13 @@ void Deck::apply (const Command& c)
             {
                 endAutoLoop();
                 loopIn = quantizeTime (now);
-                loopOut = -1.0;
+                loopOut = noLoop;
                 loopActive = false;
             }
             break;
 
         case Cmd::loopOut:
-            if (c.down && track != nullptr && loopIn >= 0.0)
+            if (c.down && track != nullptr && isLoopSet (loopIn))
             {
                 double out = quantizeTime (now);
                 if (out <= loopIn + 0.01)
@@ -884,7 +911,7 @@ void Deck::apply (const Command& c)
             endAutoLoop();
             if (loopActive)
                 loopActive = false;
-            else if (loopIn >= 0.0 && loopOut > loopIn)
+            else if (isLoopSet (loopIn) && loopOut > loopIn)
             {
                 loopActive = true;
                 jumpTo (loopIn, false);
@@ -923,7 +950,7 @@ void Deck::apply (const Command& c)
 
         case Cmd::loopHalve:
         case Cmd::loopDouble:
-            if (c.down && loopIn >= 0.0 && loopOut > loopIn)
+            if (c.down && isLoopSet (loopIn) && loopOut > loopIn)
             {
                 endAutoLoop();
                 const double len = loopOut - loopIn;
@@ -1600,8 +1627,8 @@ void Deck::process (float* outL, float* outR, int n)
         fadeTailLen = 0;
     }
 
-    // End of track
-    if (pos >= (double) track->audio->numFrames - 1.0 && ! scratching)
+    // End of track (a loop that runs past the end carries on through the silence to its out point)
+    if (pos >= (double) track->audio->numFrames - 1.0 && ! scratching && ! (loopActive && isLoopSet (loopIn) && loopOut * srcRate > pos))
     {
         playing = false;
         cuePreview = false;

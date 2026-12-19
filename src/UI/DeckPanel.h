@@ -21,6 +21,10 @@ public:
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    /** The overview's height (0 = automatic), shared by both decks; set by dragging the line under an overview. */
+    inline static float overviewHeightPref = 0.0f;
+    std::function<void (float height, bool finished)> onOverviewHeightChanged;
     void mouseUp (const juce::MouseEvent&) override;
 
     void setLoadingText (const juce::String& s) { loadingText = s; repaint(); }
@@ -105,8 +109,14 @@ private:
     int dragStem = -1, dragFilter = -1;
     bool resoDrag = false, scrubDrag = false, brakeDrag = false;
     double brakeDragStart = 0.0;
+    bool overviewDrag = false;
+    float overviewDragStart = 0.0f;
+    bool onOverviewEdge (juce::Point<float> p) const;
     void setBrake (double seconds, double beats);
-    double savedBrakeBeats = 4.0;   // the beat-mode setting while the knob is in free time
+public:
+    double savedBrakeBeats = 4.0;      // the beat-mode setting while the knob is in free time
+    double savedBrakeSeconds = -1.0;   // the free-time setting, kept while the brake is locked to beats
+private:
     float scrubLastX = 0.0f;
     float resoStart = 0.25f;
     juce::uint64 lastHash = 0;
@@ -122,6 +132,7 @@ private:
     std::vector<std::pair<double, double>> foldMapKey, foldSkipKey;
     bool foldOnKey = false;
     int renderedFold = -1;
+    juce::int64 renderedPhraseKey = 0;
     void updateFold();
     void showEditVersionMenu (juce::Rectangle<float> area);
     void paintNotesBox (juce::Graphics& g, juce::Rectangle<float> r);

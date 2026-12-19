@@ -1668,7 +1668,25 @@ public:
         juce::Desktop::getInstance().setScreenSaverEnabled (true);
     }
 
-    void systemRequestedQuit() override { quit(); }
+    void systemRequestedQuit() override
+    {
+        // a track playing on any deck (or PREP): ask first
+        bool playing = false;
+        if (window != nullptr && window->main != nullptr)
+            for (int d = 0; d < 3; ++d)
+                if (window->main->getEngine().deck (d).state().playing.load()) playing = true;
+        if (! playing || asking) { quit(); return; }
+        asking = true;
+        auto* w = new juce::AlertWindow ("Close Centrifuge?", "A track is still playing. Close anyway?", juce::MessageBoxIconType::WarningIcon);
+        w->addButton ("CLOSE", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        w->addButton ("KEEP PLAYING", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([this] (int r)
+        {
+            asking = false;
+            if (r == 1) quit();
+        }), true);
+    }
+    bool asking = false;
     void anotherInstanceStarted (const juce::String&) override {}
 
     class MainWindow : public juce::DocumentWindow

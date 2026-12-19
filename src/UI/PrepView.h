@@ -39,7 +39,10 @@ public:
     std::function<void()> onTrackDropped;
     std::function<void (int deck, bool hotCue, int index, juce::String currentName)> onRenameCue;
     std::function<void (int deck)> onSetBpm;
+    std::function<void (int dir)> onTrackSkip;   // track skip: the next / previous track in the browser into PREP
     std::function<void (int width)> onListWidthChanged;   // after the list's edge is dragged
+    std::function<void (int height)> onOverviewHeightChanged;   // after the line under the overview is dragged
+    void setOverviewHeight (int h) { overviewHeight = juce::jlimit (30, 300, h); resized(); repaint(); }
     void setEditView (bool on) { if (on != editView) { editView = on; overviewWidth = 0; repaint(); } }
     std::function<void()> onEditViewToggled;
     void showListTab (int t) { listTab = juce::jlimit (0, 2, t); listScroll = 0; repaint(); }
@@ -55,6 +58,10 @@ public:
     std::function<void()> onKeysToggled;
     bool keysShown = false;
     std::function<void (int stem, int mode)> onStemModeChanged;
+    /** A PREP button by its id (as the keyboard / KEY MAP use them), pressed or released. */
+    void action (const juce::String& id, bool down);
+    /** KEY MAP: offered every button press as "prep.<id>"; true = taken (not performed). */
+    std::function<bool (const juce::String&, bool)> keyIntercept;
 
 private:
     struct Region { juce::Rectangle<float> r; juce::String action; int kind; };   // kind: 0 button, 1 overview, 2 zoom wave, 3 pad, 4 list row, 5 bpm,
@@ -62,11 +69,13 @@ private:
     struct ListEntry { double time; int kind; int index; };                        // kind 0 locator, 1 skip, 2 hot cue, 3 phrase, 5 stem locator, 6 note
 
     void timerCallback() override;
-    void action (const juce::String& id, bool down);
     void post (Deck::Cmd cmd, double value = 0.0, int index = 0, bool down = true);
     Deck& deck() { return engine.deck (deckIndex); }
     const Region* regionAt (juce::Point<float> p) const;
     void paintStems (juce::Graphics&, juce::Rectangle<float> area);
+    void navigateMarks (const juce::String& kind, bool forward);
+    const NoteLocator* noteShowing (double pos) const;
+    void paintNotesBox (juce::Graphics& g, juce::Rectangle<float> r);
     void showStemModeMenu (int stem, juce::Rectangle<float> area);
     void showDeckColourMenu (juce::Rectangle<float> area);
     void addNoteAtPlayhead();
@@ -134,6 +143,7 @@ private:
     std::vector<std::pair<double, double>> foldMapKey, foldSkipKey;
     bool foldOnKey = false;
     int renderedFold = -1;
+    juce::int64 renderedPhraseKey = 0;
     void updateFold();
     double displayNow() const;              // the playhead on the display timeline (edited view)
     void showEditVersionMenu (juce::Rectangle<float> area);
@@ -150,7 +160,12 @@ private:
     std::vector<ListEntry> shownEntries;
     float listRowsTop = 0.0f, listRowH = 24.0f;
     int dragPhrase = -1, dragTarget = -1;
+    bool showAllHot = false;               // HOT CUES list: all 8 slots, to reorder
+    int dragHot = -1, dragHotTarget = -1;  // the slot being dragged, the one it's over
     int listWidth = 300;
+    int overviewHeight = 46, resizeStartH = 46;
+    bool resizingOverview = false;
+    juce::Rectangle<int> overviewEdge() const { return { rowOverview.getX(), rowOverview.getBottom() + 1, rowOverview.getWidth(), 6 }; }
     bool resizingList = false;
     int resizeStartX = 0, resizeStartWidth = 0;
     juce::Rectangle<int> listEdge;   // drag to make the list wider / narrower
