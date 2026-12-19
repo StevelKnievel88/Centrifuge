@@ -20,6 +20,7 @@ struct CuePoint
     // playback runs into it), 2 = cycle loop (engages, plays `cycles` times, then carries on).
     int loopMode = 0;
     int cycles = 4;
+    double loopBeats = 0.0;     // rekordbox's exact loop length in beats, when it gave one (not saved)
 
     bool isLoop() const noexcept { return endSec > startSec; }
 };

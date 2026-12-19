@@ -1040,7 +1040,8 @@ void DeckPanel::mouseDown (const juce::MouseEvent& e)
     {
         auto* ed = editor;
         const int dk = deck;
-        showGridMoreMenu (localAreaToGlobal (r->r.toNearestInt()), [ed, dk] (const juce::String& a) { if (ed != nullptr) ed->gridAction (dk, a); });
+        showGridMoreMenu (localAreaToGlobal (r->r.toNearestInt()), [ed, dk] (const juce::String& a) { if (ed != nullptr) ed->gridAction (dk, a); },
+                          ed == nullptr || ed->cuesFollowGrid);
         return;
     }
     if (r->kind == 13)

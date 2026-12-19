@@ -11,6 +11,16 @@
 
 namespace orbit
 {
+namespace
+{
+    // "16", "0.5", "6.5" (juce::String (x, 0) prints every digit, so 15.9999 showed as it was)
+    juce::String beatsText (double b)
+    {
+        if (std::abs (b - std::round (b)) < 0.02) return juce::String ((int) std::lround (b));
+        return juce::String (b, b < 1.0 ? 2 : 1);
+    }
+}
+
 
 namespace
 {
@@ -683,7 +693,7 @@ void PrepView::paintList (juce::Graphics& g, juce::Rectangle<float> r)
             {
                 const double len = st.hotEnd[(size_t) e.index].load() - st.hotStart[(size_t) e.index].load();
                 const double beats = bpm > 0.0 ? len * bpm / 60.0 : 0.0;
-                detail = "loop " + (beats > 0.0 ? juce::String (beats, std::abs (beats - std::round (beats)) < 0.05 ? 0 : 1) + " beats" : formatTime (len));
+                detail = "loop " + (beats > 0.0 ? beatsText (beats) + " beats" : formatTime (len));
                 // < > halve / double the loop's length
                 auto dbl = row.removeFromRight (20.0f).reduced (1.0f, 4.0f);
                 auto hlv = row.removeFromRight (20.0f).reduced (1.0f, 4.0f);
@@ -779,7 +789,7 @@ void PrepView::paintList (juce::Graphics& g, juce::Rectangle<float> r)
                 }
                 const double beats = bpm > 0.0 ? (en - s) * bpm / 60.0 : 0.0;
                 detail = (mode == 1 ? "active " : mode == 2 ? "cycle " : "loop ")
-                       + (beats > 0.0 ? juce::String (beats, beats < 1.0 ? 2 : (std::abs (beats - std::round (beats)) < 0.05 ? 0 : 1)) + " beats" : formatTime (en - s));
+                       + (beats > 0.0 ? beatsText (beats) + " beats" : formatTime (en - s));
             }
             else
             {
@@ -890,7 +900,7 @@ void PrepView::action (const juce::String& id, bool down)
     {
         juce::Component::SafePointer<PrepView> safe (this);
         showGridMoreMenu (localAreaToGlobal (juce::Rectangle<int> (getMouseXYRelative().x, getMouseXYRelative().y, 1, 1)),
-                          [safe] (const juce::String& a) { if (safe != nullptr) safe->editor.gridAction (deckIndex, a); });
+                          [safe] (const juce::String& a) { if (safe != nullptr) safe->editor.gridAction (deckIndex, a); }, editor.cuesFollowGrid);
     }
     else if (id.startsWith ("grid.")) editor.gridAction (deckIndex, id.fromFirstOccurrenceOf ("grid.", false, false));
     else if (id == "edit.r") editor.setEditTargets (deckIndex, ! editor.editsRekordbox (deckIndex), editor.editsCentrifuge (deckIndex));
@@ -1201,6 +1211,37 @@ void PrepView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheel
     }
 }
 
+// "Change to" menu for a hot cue / marker: id = 300 + target * 10 + length choice (0 = keep its length, 1..4 = 4 / 8 / 16 / 32 beats)
+// targets: 0 marker, 1 loop marker, 2 active loop marker, 3 cycle loop marker, 4 hot cue, 5 hot loop
+juce::PopupMenu PrepView::changeToMenu (bool isHot, bool isLoop)
+{
+    juce::PopupMenu m;
+    const char* names[] = { "Marker", "Loop marker", "Active loop marker", "Cycle loop marker", "Hot cue", "Hot loop" };
+    for (int t : { 4, 5, 0, 1, 2, 3 })
+    {
+        const bool same = (t == 4 && isHot && ! isLoop) || (t == 5 && isHot && isLoop) || (t == 0 && ! isHot && ! isLoop)
+                       || (t == 1 && ! isHot && isLoop);
+        if (t == 0) m.addSeparator();
+        const bool needsLength = (t == 1 || t == 2 || t == 3 || t == 5) && ! isLoop;
+        if (needsLength)
+        {
+            juce::PopupMenu len;
+            const char* l[] = { "4 beats", "8 beats", "16 beats", "32 beats" };
+            for (int k = 1; k <= 4; ++k) len.addItem (300 + t * 10 + k, l[k - 1]);
+            m.addSubMenu (names[t], len);
+        }
+        else
+            m.addItem (300 + t * 10, juce::String (names[t]) + (t == 4 && ! isHot ? "  (first free pad)" : ""), ! same);
+    }
+    return m;
+}
+
+double PrepView::changeToBeats (int id)
+{
+    const int k = (id - 300) % 10;
+    return k == 1 ? 4.0 : k == 2 ? 8.0 : k == 3 ? 16.0 : k == 4 ? 32.0 : 16.0;
+}
+
 void PrepView::showEntryMenu (const ListEntry& entry, juce::Rectangle<float> area)
 {
     const auto& st = deck().state();
@@ -1218,6 +1259,7 @@ void PrepView::showEntryMenu (const ListEntry& entry, juce::Rectangle<float> are
         if (loop) { addLoopModeItems (m, 200, st.locMode[(size_t) i].load(), st.locCycles[(size_t) i].load()); m.addSeparator(); }
         addCueColourItems (m, 100, juce::Colour (st.locColour[(size_t) i].load()));
         m.addSeparator();
+        m.addSubMenu ("Change to", changeToMenu (false, loop));
         m.addItem (2, "Rename...");
         m.addItem (1, "Delete");
     }
@@ -1232,6 +1274,7 @@ void PrepView::showEntryMenu (const ListEntry& entry, juce::Rectangle<float> are
         auto& d = safe->deck();
         if (r == 1) { d.post (entry.kind == 1 ? Deck::Cmd::skipDelete : Deck::Cmd::locatorDelete, 0.0, entry.index); return; }
         if (r == 2) { safe->startRename (entry); return; }
+        if (r >= 300 && r < 400) { safe->editor.convertCue (safe->deckIndex, false, entry.index, (r - 300) / 10, changeToBeats (r)); return; }
         if (auto [mode, n] = loopModeFromMenu (r, 200, cycles); mode >= 0)
         {
             d.post (Deck::Command { Deck::Cmd::locatorLoopMode, (double) mode, entry.index, true, nullptr, 0, (double) n });
@@ -1248,9 +1291,11 @@ void PrepView::showPadMenu (int pad, juce::Rectangle<float> area)
     if (pad < 0 || pad >= 8 || st.hotStart[(size_t) pad].load() < 0.0) return;
     const auto current = juce::Colour (st.hotColour[(size_t) pad].load());
     juce::PopupMenu m;
-    m.addSectionHeader ("Hot cue " + juce::String::charToString ((juce::juce_wchar) ('A' + pad)));
+    const bool isLoop = st.hotEnd[(size_t) pad].load() > st.hotStart[(size_t) pad].load();
+    m.addSectionHeader ((isLoop ? "Hot loop " : "Hot cue ") + juce::String::charToString ((juce::juce_wchar) ('A' + pad)));
     addCueColourItems (m, 100, current);
     m.addSeparator();
+    m.addSubMenu ("Change to", changeToMenu (true, isLoop));
     m.addItem (2, "Rename...");
     m.addItem (1, "Delete   (shift + click)");
     const auto screen = localAreaToGlobal (area.toNearestInt());
@@ -1261,6 +1306,7 @@ void PrepView::showPadMenu (int pad, juce::Rectangle<float> area)
         auto setColour = [safe, pad] (juce::Colour c) { if (safe != nullptr) safe->deck().post (Deck::Cmd::hotCueColour, (double) c.getARGB(), pad); };
         if (r == 1) safe->deck().post (Deck::Cmd::hotCueDelete, 0.0, pad);
         else if (r == 2) safe->startRename (safe->entryFor (2, pad));
+        else if (r >= 300 && r < 400) safe->editor.convertCue (safe->deckIndex, true, pad, (r - 300) / 10, changeToBeats (r));
         else if (handleCueColourMenu (r, 100, screen, current, setColour)) {}
     });
 }

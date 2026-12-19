@@ -91,6 +91,8 @@ MainComponent::MainComponent()
         for (int d = 0; d < AudioEngine::totalDecks; ++d)
             editor.setEditTargets (d, false, true);   // one library: edits go to Centrifuge's version only
     editor.onMessage = [this] (const juce::String& m) { flash (m); };
+    editor.cuesFollowGrid = settings.cuesFollowGrid;
+    editor.onCuesFollowGridChanged = [this] (bool on) { settings.cuesFollowGrid = on; settings.save(); };
     for (auto* dp : { &deck1, &deck2 })
     {
         dp->setEditor (&editor);

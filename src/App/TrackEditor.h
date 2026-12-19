@@ -32,6 +32,14 @@ public:
     /** Beat grid edits: shift.back10, shift.back1, shift.fwd1, shift.fwd10, anchor, downbeat, bpm.up, bpm.down,
         bpm.upfine, bpm.downfine, halve, double, tap, undo, reset, or "bpm=128.00". */
     void gridAction (int deck, const juce::String& action);
+    /** Grid edits that move it (shift, anchor, BPM, tap, follow the kicks) take every hot cue, marker, loop,
+        skip, phrase, stem locator and note with them, each keeping its place in beats. */
+    bool cuesFollowGrid = true;
+    std::function<void (bool)> onCuesFollowGridChanged;
+    /** Changes what a hot cue (fromHot, index = slot) or marker (index = the deck's marker) is.
+        target: 0 marker, 1 loop marker, 2 active loop marker, 3 cycle loop marker, 4 hot cue, 5 hot loop.
+        A point becoming a loop gets loopBeats beats. */
+    void convertCue (int deck, bool fromHot, int index, int target, double loopBeats);
     static std::vector<float> lowOnsets (const TrackAudio& a, double& hop);   // hop in: wanted, out: actual
     double currentBpm (int deck) const;
 
@@ -99,7 +107,8 @@ private:
         TrackVersion rb, cf;
         bool r = true, c = true;
         Snap last;
-        std::vector<std::pair<std::vector<Beat>, std::vector<Beat>>> undo;
+        struct GridUndo { std::vector<Beat> rb, cf; bool cues = false; TrackVersion rbAll, cfAll; };
+        std::vector<GridUndo> undo;
         std::vector<double> taps;
         // Edits reach the library database at most a few times a second (dragging a colour picker sends dozens)
         mutable bool pendR = false, pendC = false;

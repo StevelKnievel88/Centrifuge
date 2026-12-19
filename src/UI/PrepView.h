@@ -75,6 +75,8 @@ private:
     void paintList (juce::Graphics&, juce::Rectangle<float> area);
     std::vector<ListEntry> listEntries() const;
     void showEntryMenu (const ListEntry& e, juce::Rectangle<float> area);
+    static juce::PopupMenu changeToMenu (bool isHot, bool isLoop);
+    static double changeToBeats (int menuId);
     void showPadMenu (int pad, juce::Rectangle<float> area);
     void showPhraseMenu (int index, juce::Rectangle<float> area);
     void showPhraseAddMenu();

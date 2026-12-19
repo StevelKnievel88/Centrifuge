@@ -573,9 +573,11 @@ static int runCommandLine (const juce::StringArray& args)
         // STREAMING tracks onto downloaded copies of the same tracks already analysed in Centrifuge. The timing
         // offset between the stream and the download is found by sliding rekordbox's stored waveform against the
         // download's audio. Without --apply it only writes a report; with --apply it backs up library.db first.
-        //   Centrifuge.exe --rb-transfer [--apply] [--playlist "name"] [--db "path\to\master.db"]
+        //   Centrifuge.exe --rb-transfer [--apply] [--cues-only] [--playlist "name"] [--db "path\to\master.db"]
+        // --cues-only: copy just the hot cues, memory cues and loops again (the downloads' grids and phrases stay)
         // --playlist: only that rekordbox playlist's tracks (streaming or not); without it, every streaming track
         const bool apply = args.contains ("--apply");
+        const bool cuesOnly = args.contains ("--cues-only");
         // ---- timing: rekordbox's 150-per-second waveform against the download's -----------------------------------
         auto rbEnvelope = [] (const AnlzWaveforms& w)
         {
@@ -814,7 +816,7 @@ static int runCommandLine (const juce::StringArray& args)
             matches = kept;
         }
 
-        out (juce::String (apply ? "APPLYING" : "DRY RUN (nothing changed - run with --apply to copy)") + ": "
+        out (juce::String (apply ? (cuesOnly ? "APPLYING (cues only)" : "APPLYING") : "DRY RUN (nothing changed - run with --apply to copy)") + ": "
              + juce::String (streaming) + (playlistName.isNotEmpty() ? " tracks from the playlist, " : " streaming tracks in rekordbox, ") + juce::String ((int) matches.size()) + " matched to downloads, "
              + juce::String (ambiguous) + " unsure, " + juce::String (noMatch) + " not found");
         out ({});
@@ -866,11 +868,24 @@ static int runCommandLine (const juce::StringArray& args)
             auto inRange = [&] (const CuePoint& c) { return c.startSec >= 0.0 && c.startSec < len; };
             auto beats = v.beats;
             for (auto& b : beats) b.timeSec += d;
+            // loops rekordbox measured in beats end exactly that many beats on (its millisecond ends drift: 15.9999)
+            auto beatEnd = [&] (double start, double nBeats)
+            {
+                const auto& g = beats;
+                if (g.size() < 2 || nBeats <= 0.0) return -1.0;
+                auto it = std::upper_bound (g.begin(), g.end(), start, [] (double t, const Beat& b) { return t < b.timeSec; });
+                size_t i = it == g.begin() ? 0 : (size_t) (it - g.begin() - 1);
+                i = juce::jmin (i, g.size() - 2);
+                double pos = (double) i + (start - g[i].timeSec) / juce::jmax (1.0e-6, g[i + 1].timeSec - g[i].timeSec) + nBeats;
+                const size_t j = juce::jlimit ((size_t) 0, g.size() - 2, (size_t) std::floor (pos));
+                return g[j].timeSec + (pos - (double) j) * (g[j + 1].timeSec - g[j].timeSec);
+            };
+            auto exactLoop = [&] (CuePoint& c) { if (c.isLoop() && c.loopBeats > 0.0) { const double e = beatEnd (c.startSec, c.loopBeats); if (e > c.startSec) c.endSec = e; } };
             beats.erase (std::remove_if (beats.begin(), beats.end(), [&] (const Beat& b) { return b.timeSec < 0.0 || b.timeSec > len; }), beats.end());
             auto hot = v.hot;
-            for (auto& h : hot) if (h) { shiftCue (*h); if (! inRange (*h)) h.reset(); }
+            for (auto& h : hot) if (h) { shiftCue (*h); exactLoop (*h); if (! inRange (*h)) h.reset(); }
             auto memory = v.memory;
-            for (auto& c : memory) shiftCue (c);
+            for (auto& c : memory) { shiftCue (c); exactLoop (c); }
             memory.erase (std::remove_if (memory.begin(), memory.end(), [&] (const CuePoint& c) { return ! inRange (c); }), memory.end());
             auto phrases = anlz.phrases;
             for (auto& p : phrases) { p.startSec += d; if (p.endSec > 0.0) p.endSec += d; }
@@ -878,16 +893,19 @@ static int runCommandLine (const juce::StringArray& args)
 
             auto put = [&] (TrackVersion tv)
             {
-                if (beats.size() >= 2) tv.beats = beats;
                 tv.hot = hot;
                 tv.memory = memory;
-                if (! phrases.empty()) tv.phrases = phrases;
-                tv.arrangement.clear();   // a rearrangement referred to the old phrase times
+                if (! cuesOnly)
+                {
+                    if (beats.size() >= 2) tv.beats = beats;
+                    if (! phrases.empty()) tv.phrases = phrases;
+                    tv.arrangement.clear();   // a rearrangement referred to the old phrase times
+                }
                 return tv;
             };
             const auto nrb = put (lt->rb), ncf = put (lt->cf);
             lib.saveVersions (m.id, &nrb, &ncf);
-            if (r.bpm > 0.0) { auto info = lt->info; info.bpm = r.bpm; lib.setInfo (m.id, info); }
+            if (r.bpm > 0.0 && ! cuesOnly) { auto info = lt->info; info.bpm = r.bpm; lib.setInfo (m.id, info); }
             ++applied;
         }
 
@@ -1095,6 +1113,11 @@ static int runCommandLine (const juce::StringArray& args)
             std::cout << "  " << t.artist << " - " << t.title << "  " << t.bpm << " BPM  key " << t.key
                       << "  beats " << a.beats.size() << "  cues " << a.cues.size()
                       << "  waveform " << a.waveforms.numDetailEntries() << std::endl;
+            if (args.contains ("--cues"))
+                for (auto& c : t.dbCues)
+                    std::cout << "    " << (c.type == CuePoint::Type::hot ? juce::String ("hot ") + juce::String::charToString ((juce::juce_wchar) ('A' + c.hotIndex)) : juce::String ("marker"))
+                              << "  " << juce::String (c.startSec, 3) << (c.isLoop() ? " -> " + juce::String (c.endSec, 3) + " (" + juce::String (c.loopBeats, 0) + " beats" + (c.loopMode == 1 ? ", active" : "") + ")" : juce::String())
+                              << "  colour " << c.colour.toDisplayString (false) << "  " << c.comment << std::endl;
             if (args.contains ("--beats"))
                 for (size_t i = 0; i < juce::jmin<size_t> (a.beats.size(), 6); ++i)
                     std::cout << "    " << juce::String (a.beats[i].timeSec, 4) << " " << a.beats[i].beatInBar << " " << a.beats[i].bpm << std::endl;

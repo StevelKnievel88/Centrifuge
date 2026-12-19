@@ -232,6 +232,7 @@ void AppSettings::load()
     boolean ("autoMaster", autoMaster);
     boolean ("pcRenderGpu", pcRenderGpu);
     boolean ("showFrameTime", showFrameTime);
+    boolean ("cuesFollowGrid", cuesFollowGrid);
     waveformScaleCap = juce::jlimit (1.0f, 4.0f, (float) (double) v.getProperty ("waveformScaleCap", waveformScaleCap));
     boolean ("tagColourNames", tagColourNames);
     num ("browserHeight", browserHeight);
@@ -383,6 +384,7 @@ void AppSettings::save() const
     o->setProperty ("pcRenderGpu", pcRenderGpu);
     o->setProperty ("waveformScaleCap", waveformScaleCap);
     o->setProperty ("showFrameTime", showFrameTime);
+    o->setProperty ("cuesFollowGrid", cuesFollowGrid);
     o->setProperty ("tagColourNames", tagColourNames);
     o->setProperty ("browserHeight", browserHeight);
 

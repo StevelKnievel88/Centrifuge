@@ -32,6 +32,42 @@ namespace
         return -1;
     }
 
+    // A grid edit's effect on a time: where it sat in beats on the old grid, at that many beats on the new one
+    // (`offset` = how the beat numbers line up, matched at the playhead).
+    struct GridMap
+    {
+        const std::vector<Beat>& from;
+        const std::vector<Beat>& to;
+        int offset = 0;
+        static double indexAt (const std::vector<Beat>& g, double t)
+        {
+            auto it = std::upper_bound (g.begin(), g.end(), t, [] (double x, const Beat& b) { return x < b.timeSec; });
+            size_t i = it == g.begin() ? 0 : (size_t) (it - g.begin() - 1);
+            i = juce::jmin (i, g.size() - 2);
+            return (double) i + (t - g[i].timeSec) / juce::jmax (1.0e-6, g[i + 1].timeSec - g[i].timeSec);
+        }
+        static double timeAt (const std::vector<Beat>& g, double pos)
+        {
+            const size_t j = (size_t) juce::jlimit (0.0, (double) g.size() - 2.0, std::floor (pos));
+            return g[j].timeSec + (pos - (double) j) * (g[j + 1].timeSec - g[j].timeSec);
+        }
+        bool ok() const { return from.size() >= 2 && to.size() >= 2; }
+        double operator() (double t) const { return ok() ? timeAt (to, indexAt (from, t) + offset) : t; }
+    };
+
+    void moveWithGrid (TrackVersion& v, const GridMap& m)
+    {
+        if (! m.ok()) return;
+        auto cue = [&] (CuePoint& c) { const double s = c.startSec; c.startSec = m (s); if (c.endSec > s) c.endSec = m (c.endSec); };
+        for (auto& h : v.hot) if (h) cue (*h);
+        for (auto& c : v.memory) cue (c);
+        for (auto& k : v.skips) { k.first = m (k.first); k.second = m (k.second); }
+        if (v.phrases) for (auto& p : *v.phrases) { const double s = p.startSec; p.startSec = m (s); if (p.endSec > s) p.endSec = m (p.endSec); }
+        for (auto& l : v.stemLocs) l.timeSec = m (l.timeSec);
+        for (auto& n : v.notes) n.timeSec = m (n.timeSec);
+        for (auto& a : v.arrangement) a = m (a);
+    }
+
     void sortMemory (TrackVersion& v)
     {
         std::sort (v.memory.begin(), v.memory.end(), [] (auto& a, auto& b) { return a.startSec < b.startSec; });
@@ -401,10 +437,21 @@ void TrackEditor::gridAction (int deck, const juce::String& action)
     if (action == "undo")
     {
         if (s.undo.empty()) { if (onMessage) onMessage ("Nothing to undo"); return; }
-        auto [rb, cf] = s.undo.back();
+        auto u = s.undo.back();
         s.undo.pop_back();
-        s.rb.beats = rb;
-        s.cf.beats = cf;
+        poll();
+        if (u.cues)
+        {
+            // put the cues back too (everything the grid edit moved)
+            for (auto pr : { std::make_pair (&s.rb, &u.rbAll), std::make_pair (&s.cf, &u.cfAll) })
+            {
+                pr.first->hot = pr.second->hot; pr.first->memory = pr.second->memory; pr.first->skips = pr.second->skips;
+                pr.first->phrases = pr.second->phrases; pr.first->stemLocs = pr.second->stemLocs; pr.first->notes = pr.second->notes;
+                pr.first->arrangement = pr.second->arrangement;
+            }
+        }
+        s.rb.beats = u.rb;
+        s.cf.beats = u.cf;
         save (s, true, true);
         swapDeck (deck, playing (s));
         syncOthers (deck);
@@ -469,15 +516,105 @@ void TrackEditor::gridAction (int deck, const juce::String& action)
         if (orig.empty()) orig = CentrifugeLibrary::readRekordboxVersion (s.track->info).beats;
         op = [orig] (auto&) { return orig; };
     }
+    else if (action == "cuesfollow.toggle")
+    {
+        cuesFollowGrid = ! cuesFollowGrid;
+        if (onCuesFollowGridChanged) onCuesFollowGridChanged (cuesFollowGrid);
+        if (onMessage) onMessage (cuesFollowGrid ? "Cues and markers now move with the grid" : "Cues and markers now stay put when the grid moves");
+        return;
+    }
     else return;
 
-    s.undo.push_back ({ s.rb.beats, s.cf.beats });
+    // edits that move the grid take the cues with them (relabelling the bars, adding / taking out a beat don't)
+    const bool moves = action.startsWith ("shift.") || action == "anchor" || action == "phrasedownbeat" || action.startsWith ("bpm")
+                    || action == "tap" || action.startsWith ("follow");
+    const bool withCues = cuesFollowGrid && moves;
+    if (withCues) poll();   // take in anything just changed on the deck
+    Session::GridUndo u { s.rb.beats, s.cf.beats, withCues, s.rb, s.cf };
+    s.undo.push_back (std::move (u));
     if (s.undo.size() > 50) s.undo.erase (s.undo.begin());
-    if (s.r) s.rb.beats = op (s.rb.beats.empty() ? TrackLoader::versionOf (*s.track).beats : s.rb.beats);
-    if (s.c) s.cf.beats = op (s.cf.beats.empty() ? TrackLoader::versionOf (*s.track).beats : s.cf.beats);
+    auto edit = [&] (TrackVersion& v)
+    {
+        const auto before = v.beats.empty() ? TrackLoader::versionOf (*s.track).beats : v.beats;
+        v.beats = op (before);
+        if (withCues && before.size() >= 2 && v.beats.size() >= 2)
+        {
+            // line the beat numbers up at the playhead, then move everything by its place in beats
+            // the old beat nearest the playhead, and the new beat nearest where it was (grid moves are under half a beat)
+            const int i = (int) std::lround (juce::jlimit (0.0, (double) before.size() - 1.0, GridMap::indexAt (before, pos)));
+            const int j = (int) std::lround (juce::jlimit (0.0, (double) v.beats.size() - 1.0, GridMap::indexAt (v.beats, before[(size_t) i].timeSec)));
+            const int off = j - i;
+            moveWithGrid (v, GridMap { before, v.beats, off });
+            sortMemory (v);
+        }
+    };
+    if (s.r) edit (s.rb);
+    if (s.c) edit (s.cf);
     save (s, s.r, s.c);
     swapDeck (deck, playing (s));
     syncOthers (deck);
+}
+
+void TrackEditor::convertCue (int deck, bool fromHot, int index, int target, double loopBeats)
+{
+    auto& s = sessions[(size_t) deck];
+    if (s.track == nullptr || target < 0 || target > 5) return;
+    const bool toHot = target >= 4;
+    if (isLocked (deck, UserLists::lockHotCues) && (fromHot || toHot)) return;
+    if (isLocked (deck, UserLists::lockMarkers) && (! fromHot || ! toHot)) return;
+    const double shift = s.track->cueShift;
+    const double markerAt = fromHot ? 0.0 : engine.deck (deck).state().locStart[(size_t) juce::jlimit (0, Deck::maxLocators - 1, index)].load() - shift;
+    const auto& grid = s.track->grid;   // deck time (= version time + shift)
+    auto endAfter = [&] (double start)
+    {
+        if (grid.isValid()) return grid.timeAtBeat (grid.beatPosition (start + shift) + loopBeats) - shift;
+        return start + loopBeats * 60.0 / juce::jmax (20.0, s.track->info.bpm > 0 ? s.track->info.bpm : 120.0);
+    };
+    bool full = false;
+    editVersion (deck, [&] (TrackVersion& v)
+    {
+        // take the cue out of where it is now
+        CuePoint c;
+        if (fromHot)
+        {
+            if (index < 0 || index >= 8 || ! v.hot[(size_t) index]) return;
+            c = *v.hot[(size_t) index];
+        }
+        else
+        {
+            const int k = findAt (v.memory, markerAt);
+            if (k < 0) return;
+            c = v.memory[(size_t) k];
+        }
+        const bool wantLoop = target != 0 && target != 4;
+        if (wantLoop && ! c.isLoop()) c.endSec = endAfter (c.startSec);
+        if (! wantLoop) c.endSec = -1.0;
+        c.loopMode = wantLoop && ! toHot ? target - 1 : 0;
+
+        int slot = -1;
+        if (toHot)
+        {
+            if (fromHot) slot = index;
+            else for (int h = 0; h < 8 && slot < 0; ++h) if (! v.hot[(size_t) h]) slot = h;
+            if (slot < 0) { full = true; return; }
+        }
+        if (fromHot) v.hot[(size_t) index].reset();
+        else v.memory.erase (v.memory.begin() + findAt (v.memory, markerAt));
+        if (toHot)
+        {
+            c.type = CuePoint::Type::hot;
+            c.hotIndex = slot;
+            v.hot[(size_t) slot] = c;
+        }
+        else
+        {
+            c.type = CuePoint::Type::memory;
+            c.hotIndex = -1;
+            v.memory.push_back (c);
+            sortMemory (v);
+        }
+    });
+    if (full && onMessage) onMessage ("All 8 hot cues are in use - free one first");
 }
 
 void TrackEditor::renameCue (int deck, bool hotCue, int index, const juce::String& name)

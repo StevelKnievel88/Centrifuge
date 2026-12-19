@@ -575,6 +575,9 @@ void Deck::apply (const Command& c)
                     playing = true;
                     break;
                 }
+                // an ordinary hot cue leaves any loop that's playing (even one it sits inside); reloop brings it back
+                if (loopActive) loopActive = false;
+                endAutoLoop();
                 if (playing && hotPreview < 0 && ! cuePreview)
                 {
                     double target = hc.startSec;

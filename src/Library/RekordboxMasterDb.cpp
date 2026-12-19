@@ -207,39 +207,55 @@ std::unique_ptr<LibrarySource> loadRekordboxMasterDb (const juce::File& dbFile, 
 
     // --- Cues --------------------------------------------------------------
     {
-        struct RawCue { juce::String content; int in, out, kind; juce::String comment; int colour, colourIndex; };
+        struct RawCue { juce::String content; int in, out, kind; juce::String comment; int colour, colourIndex, active, beatLoop; };
         std::vector<RawCue> raw;
         int maxKind = 0;
-        bool hasFour = false;
-        // Cue colours: djmdCue.Color is the hot cue colour code, ColorTableIndex the memory cue colour (when present).
-        const juce::String colourCols = juce::String (db.hasColumn ("djmdCue", "Color") ? ", c.Color" : ", -1")
-                                      + (db.hasColumn ("djmdCue", "ColorTableIndex") ? ", c.ColorTableIndex" : ", -1");
-        db.query ("SELECT ContentID, InMsec, OutMsec, Kind, Comment" + colourCols + " FROM djmdCue c WHERE" + notDeleted (db, "djmdCue", "c"),
+        bool hasFour = false, fourOnlyLoops = true;
+        // Cue colours: rekordbox 6/7 keeps a hot cue's colour in ColorTableIndex (1..62, Color = -1 / 255) and a
+        // memory cue's in Color (1..8, ColorTableIndex empty); older libraries the other way round. Both are read.
+        auto col = [&] (const char* name, const char* fallback) { return db.hasColumn ("djmdCue", name) ? juce::String (", c.") + name : juce::String (", ") + fallback; };
+        db.query ("SELECT ContentID, InMsec, OutMsec, Kind, Comment" + col ("Color", "-1") + col ("ColorTableIndex", "-1")
+                      + col ("ActiveLoop", "0") + col ("BeatLoopSize", "0") + " FROM djmdCue c WHERE" + notDeleted (db, "djmdCue", "c"),
                   [&] (sqlite3_stmt* st)
                   {
-                      RawCue c { text (st, 0), integer (st, 1), integer (st, 2), integer (st, 3), text (st, 4), integer (st, 5), integer (st, 6) };
+                      RawCue c { text (st, 0), integer (st, 1), integer (st, 2), integer (st, 3), text (st, 4), integer (st, 5), integer (st, 6),
+                                 integer (st, 7), integer (st, 8) };
                       maxKind = std::max (maxKind, c.kind);
-                      hasFour = hasFour || c.kind == 4;
+                      if (c.kind == 4) { hasFour = true; fourOnlyLoops = fourOnlyLoops && c.out > c.in; }
                       raw.push_back (c);
                   });
 
-        const bool skipsFour = maxKind == 9 && ! hasFour;
+        // Hot cues A..H are Kind 1..8 in most libraries, or 1..3 and 5..9 (skipping 4). In the second kind, Kind 4
+        // holds only loops: rekordbox's active loops, which become active loop markers here.
+        const bool skipsFour = maxKind == 9 && (! hasFour || fourOnlyLoops);
         for (auto& c : raw)
         {
             auto it = indexById.find (c.content);
             if (it == indexById.end()) continue;
 
             CuePoint cue;
-            cue.type = c.kind > 0 ? CuePoint::Type::hot : CuePoint::Type::memory;
-            cue.hotIndex = hotCueIndexFromKind (c.kind, skipsFour);
+            const bool activeLoopSlot = skipsFour && c.kind == 4 && c.out > c.in;
+            cue.type = c.kind > 0 && ! activeLoopSlot ? CuePoint::Type::hot : CuePoint::Type::memory;
+            cue.hotIndex = cue.type == CuePoint::Type::hot ? hotCueIndexFromKind (c.kind, skipsFour) : -1;
             cue.startSec = c.in / 1000.0;
-            if (c.out > c.in) cue.endSec = c.out / 1000.0;
+            if (c.out > c.in)
+            {
+                cue.endSec = c.out / 1000.0;
+                if (c.beatLoop > 0) cue.loopBeats = (double) (c.beatLoop >> 16);   // exact length in beats (beats << 16 | 1)
+                if (activeLoopSlot || c.active == 1) cue.loopMode = 1;
+            }
             cue.comment = c.comment;
             cue.colour = cue.type == CuePoint::Type::hot ? juce::Colour (0xff28e214) : juce::Colour (0xffe8102a);
-            if (cue.type == CuePoint::Type::hot && c.colour > 0 && c.colour <= 62)
-                cue.colour = rekordboxHotCueColour (c.colour);
-            else if (cue.type == CuePoint::Type::memory && c.colourIndex > 0 && c.colourIndex <= 8)
-                cue.colour = rekordboxMemoryColour (c.colourIndex);
+            if (cue.type == CuePoint::Type::hot)
+            {
+                if (c.colourIndex > 0 && c.colourIndex <= 62) cue.colour = rekordboxHotCueColour (c.colourIndex);
+                else if (c.colour > 0 && c.colour <= 62) cue.colour = rekordboxHotCueColour (c.colour);
+            }
+            else
+            {
+                if (c.colour > 0 && c.colour <= 8) cue.colour = rekordboxMemoryColour (c.colour);
+                else if (c.colourIndex > 0 && c.colourIndex <= 8) cue.colour = rekordboxMemoryColour (c.colourIndex);
+            }
             src->tracks[(size_t) it->second].dbCues.push_back (cue);
         }
     }
