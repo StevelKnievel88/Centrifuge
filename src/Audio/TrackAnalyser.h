@@ -16,6 +16,8 @@ public:
         double hintBpm = 0.0;                    // from the file's tags, if any: used when it fits the audio
         bool wholeBpmWhenClose = true;           // 140.02 -> 140.00
         bool kickAlign = true;                   // line the grid up with the start of the kicks, to the sample
+        bool tempoAndGrid = true;                // false: skip the tempo / beat grid (key only)
+        bool key = true;                         // false: skip key detection
         double kickFrac = 0.05;                  // where on the kick's rise its "start" is (0 = first movement, 1 = its peak)
         double kickCutoffHz = 200.0;             // the low end the kick is found in (a kick starts higher and sweeps down)
         double kickSmoothSec = 0.005;            // energy smoothing

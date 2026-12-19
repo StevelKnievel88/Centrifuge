@@ -84,12 +84,15 @@ bool FileImporter::analyseFile (AudioFileLoader& loader, const juce::File& f, co
     ao.minBpm = o.minBpm;
     ao.maxBpm = o.maxBpm;
     ao.hintBpm = tags.bpm;
-    const auto r = TrackAnalyser::analyse (*audio, ao, cancel);
+    ao.tempoAndGrid = o.grid;
+    ao.key = o.key;
+    const auto r = (o.grid || o.key) ? TrackAnalyser::analyse (*audio, ao, cancel) : TrackAnalyser::Result {};
     if (cancel != nullptr && cancel->load()) return false;
 
     // The browser's preview waveform, kept so it shows straight away from now on
-    if (auto w = WaveformData::fromAudio (*audio))
-        PreviewWaveCache::save (f.getFullPathName(), PreviewWaveCache::make (*w));
+    if (o.waveform)
+        if (auto w = WaveformData::fromAudio (*audio))
+            PreviewWaveCache::save (f.getFullPathName(), PreviewWaveCache::make (*w));
 
     info = {};
     info.file = f;

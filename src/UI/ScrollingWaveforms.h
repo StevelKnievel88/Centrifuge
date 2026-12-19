@@ -25,12 +25,16 @@ public:
     {
         if (dropDeck < 0) return;
         auto r = getLocalBounds().toFloat();
-        auto half = dropDeck == 0 ? r.removeFromTop (r.getHeight() / 2) : r.removeFromBottom (r.getHeight() / 2);
+        // PREP shows one deck (in one or two lanes): one box round the lot
+        const bool single = ids.size() == 1;
+        auto half = single ? r : dropDeck == 0 ? r.removeFromTop (r.getHeight() / 2) : r.removeFromBottom (r.getHeight() / 2);
+        const auto c = Theme::deckColour (single ? ids[0] : dropDeck);
         g.setColour (psyched::Colours::void_.withAlpha (0.65f));
         g.fillRect (half);
-        g.setColour (Theme::deckColour (dropDeck));
+        g.setColour (c);
         g.drawRect (half.reduced (2.0f), 2.0f);
-        psyched::paintTitle (g, "Drop to load on deck " + juce::String (dropDeck + 1), half, juce::Justification::centred, Theme::deckColour (dropDeck), 14.0f);
+        psyched::paintTitle (g, single ? juce::String ("Drop to load on PREP") : "Drop to load on deck " + juce::String (dropDeck + 1),
+                             half, juce::Justification::centred, c, 14.0f);
     }
     std::function<void (int deck)> onTrackDropped;
     int dropDeck = -1;

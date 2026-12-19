@@ -113,7 +113,7 @@ private:
     int serial = -1, dataVersion = -1;
     juce::uint64 lastHash = 0;
 
-    juce::Rectangle<int> rowHeader, rowOverview, rowWave, rowTransport, rowPads, rowGrid, listArea;
+    juce::Rectangle<int> rowHeader, rowOverview, rowWave, rowJump, rowControls, rowPads, rowGrid, listArea;
     std::vector<Region> regions;
     struct ChipDrawn { juce::Rectangle<float> r; juce::String text; juce::Colour colour; };
     std::vector<ChipDrawn> chipsDrawn;

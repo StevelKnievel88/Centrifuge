@@ -247,6 +247,11 @@ TrackAnalyser::Result TrackAnalyser::analyse (const TrackAudio& audio, const Opt
 {
     Result r;
     if (audio.numFrames < (int64_t) (audio.sampleRate * 4)) return r;
+    if (! opt.tempoAndGrid)
+    {
+        if (opt.key && ! cancelled (cancel)) { r.key = detectKeyV2 (audio, nullptr, nullptr); r.keyAlt = detectKeyAlt (audio); }
+        return r;
+    }
 
     auto on = onsetEnvelope (audio, cancel);
     if (cancelled (cancel)) return r;
@@ -395,8 +400,11 @@ TrackAnalyser::Result TrackAnalyser::analyse (const TrackAudio& audio, const Opt
 
     if (! cancelled (cancel))
     {
-        r.key = detectKeyV2 (audio, nullptr, &r.beats);
-        r.keyAlt = detectKeyAlt (audio);
+        if (opt.key)
+        {
+            r.key = detectKeyV2 (audio, nullptr, &r.beats);
+            r.keyAlt = detectKeyAlt (audio);
+        }
     }
     return r;
 }

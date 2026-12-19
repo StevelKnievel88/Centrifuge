@@ -19,6 +19,8 @@ public:
     void paint (juce::Graphics&) override;
     void refreshRouting();
     void refreshValues();
+    /** Scrolls to a section (unfolding it), e.g. "COLOUR PALETTES". */
+    void showSection (const juce::String& title);
     /** Laptop mode: the XDJ-XZ screen link's status, shown under its switch. */
     inline static std::function<juce::String()> xzScreenStatus;
 

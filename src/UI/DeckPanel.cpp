@@ -190,20 +190,20 @@ void DeckPanel::paint (juce::Graphics& g)
                 g.fillRect (r.removeFromLeft (3.0f).reduced (0.0f, 4.0f));
                 r.removeFromLeft (7.0f);
             }
-            // title and artist side by side, each half of the room (swap them in Settings > DECKS)
-            auto left = r.removeFromLeft (r.getWidth() / 2.0f).withTrimmedRight (6.0f);
-            auto right = r;
-            auto paintName = [&g] (juce::Rectangle<float> b, const juce::String& t, bool main)
+            // title above artist, like PREP (swap them in Settings > DECKS)
+            auto top = r.removeFromTop (r.getHeight() * 0.56f);
+            auto bottom = r;
+            auto paintName = [&g] (juce::Rectangle<float> b, const juce::String& t, bool main, bool upper)
             {
                 g.setColour (main ? Theme::text : Theme::textDim);
-                float h = main ? 19.0f : 16.0f;
+                float h = main ? 21.0f : 16.0f;
                 g.setFont (Theme::font (h, main));
                 // shrink a little before cutting off long names
                 while (h > 12.0f && Theme::font (h, main).getStringWidthFloat (t) > b.getWidth()) { h -= 1.0f; g.setFont (Theme::font (h, main)); }
-                g.drawText (t, b, juce::Justification::centredLeft, true);
+                g.drawText (t, b, upper ? juce::Justification::bottomLeft : juce::Justification::topLeft, true);
             };
-            paintName (artistFirst ? right : left, track->info.title, true);
-            paintName (artistFirst ? left : right, track->info.artist, false);
+            paintName (artistFirst ? bottom : top, track->info.title, true, ! artistFirst);
+            paintName (artistFirst ? top : bottom, track->info.artist, false, artistFirst);
         }
         else
         {
@@ -402,11 +402,7 @@ void DeckPanel::paint (juce::Graphics& g)
 
                 const double lpIn = st.loopInSec.load(), lpOut = st.loopOutSec.load(), lpPos = st.positionSec.load();
                 if (st.loopActive.load() && lpIn >= 0 && lpOut > lpIn && lpPos >= lpIn - 0.005 && lpPos <= lpOut + 0.005)
-                {
-                    g.setColour (Theme::accent.withAlpha (0.45f));
-                    g.fillRect (juce::Rectangle<float>::leftTopRightBottom (xOf (st.loopInSec.load()), r.getY(),
-                                                                            juce::jmax (xOf (st.loopInSec.load()) + 2.0f, xOf (st.loopOutSec.load())), r.getBottom()));
-                }
+                    paintEngagedLoop (g, r, xOf (lpIn), xOf (lpOut));
 
                 // Skipped sections shaded; then every mark (shared with PREP and the browser preview)
                 if (fold.isEmpty())
@@ -423,9 +419,15 @@ void DeckPanel::paint (juce::Graphics& g)
                     // the part the scrolling waveform shows
                     const auto [vis, ph] = viewWindow();
                     auto xOfD = [&] (double d) { return r.getX() + (float) (d / dlen) * r.getWidth(); };
-                    paintOverviewViewBox (g, r, xOfD (fold.reference - vis * ph), xOfD (fold.reference + vis * (1.0 - ph)), col, ! track->phrases.empty(), gridStripH);
+                    paintOverviewViewBox (g, r, xOfD (fold.reference - vis * ph), xOfD (fold.reference + vis * (1.0 - ph)), col, ! track->phrases.empty(), gridStripH, 1);
                 }
                 paintOverviewMarks (g, r, TrackMarks::fromDeck (st, track->phrases, track.get()), false, &fold);
+                if (viewWindow)
+                {
+                    const auto [vis, ph] = viewWindow();
+                    auto xOfD = [&] (double d) { return r.getX() + (float) (d / dlen) * r.getWidth(); };
+                    paintOverviewViewBox (g, r, xOfD (fold.reference - vis * ph), xOfD (fold.reference + vis * (1.0 - ph)), col, true, 0.0f, 2);
+                }
                 if (st.stemsReady.load() && st.stemsProgress.load() < 0.999f)
                 {
                     auto lab = juce::Rectangle<float> (r.getRight() - 112.0f, r.getBottom() - 13.0f, 112.0f, 13.0f);
@@ -532,14 +534,17 @@ void DeckPanel::paint (juce::Graphics& g)
         const float gw = juce::jlimit (78.0f, 104.0f, (r.getWidth() * 0.55f - 3 * 8.0f) / 4.0f);
         {
             // previous / next marker (hot cues and locators), when stopped
-            auto rest = r.withTrimmedLeft (4 * gw + 3 * 8.0f + 10.0f);
-            auto prev = rest.removeFromLeft (22.0f);
-            rest.removeFromLeft (2.0f);
-            auto next = rest.removeFromLeft (22.0f);
-            rest.removeFromLeft (8.0f);
+            auto rest = r.withTrimmedLeft (4 * gw + 3 * 8.0f + 14.0f);
+            paintSectionDivider (g, rest.getX() - 7.0f, rest);
+            auto prev = rest.removeFromLeft (24.0f);
+            psyched::paintLabel (g, "Marker", rest.removeFromLeft (50.0f), juce::Justification::centred, Theme::textDim, 9.5f);
+            auto next = rest.removeFromLeft (24.0f);
+            rest.removeFromLeft (14.0f);
+            paintSectionDivider (g, rest.getX() - 7.0f, rest);
             const bool canCall = loaded && ! st.playing.load();
-            chip (g, prev, "|<", false, canCall ? Theme::bad : Theme::textFaint);
-            chip (g, next, ">|", false, canCall ? Theme::bad : Theme::textFaint);
+            const auto mc = canCall ? Theme::bad : Theme::textFaint;
+            iconChip (g, prev, false, mc, [prev, canCall] (juce::Graphics& gg, juce::Colour ic) { paintMarkerNavIcon (gg, prev, -1, canCall ? ic : Theme::textFaint); });
+            iconChip (g, next, false, mc, [next, canCall] (juce::Graphics& gg, juce::Colour ic) { paintMarkerNavIcon (gg, next, 1, canCall ? ic : Theme::textFaint); });
             const auto pp = juce::String ("d") + juce::String (deck + 1) + ".";
             regions.push_back ({ prev, pp + "callprev", 0 });
             regions.push_back ({ next, pp + "callnext", 0 });
@@ -632,7 +637,8 @@ void DeckPanel::paint (juce::Graphics& g)
         regions.push_back ({ play, p + "play", 0 });
 
         // Loop: [<] halves the size (and a running loop), [size] sets / removes the loop, [>] doubles
-        r.removeFromLeft (10.0f);
+        r.removeFromLeft (14.0f);
+        paintSectionDivider (g, r.getX() - 7.0f, r);
         {
             const double lb = router.getLoopBeats (deck);
             const auto sizeText = lb >= 1.0 ? juce::String ((int) std::lround (lb)) : "1/" + juce::String ((int) std::lround (1.0 / lb));
@@ -662,7 +668,8 @@ void DeckPanel::paint (juce::Graphics& g)
         // (MARKER and SKIP live on PREP and in the mapping; the deck has no buttons for them)
 
         // Stems: the filters' resonance knob, then each stem's volume over its filter
-        r.removeFromLeft (8.0f);
+        r.removeFromLeft (14.0f);
+        paintSectionDivider (g, r.getX() - 7.0f, r);
         resoArea = r.removeFromLeft (juce::jmin (34.0f, r.getHeight())).reduced (1.0f);
         paintResonanceKnob (g, resoArea, st.stemResonance.load(), styledColour ("stemreso", Theme::sync));
         regions.push_back ({ resoArea, p + "stem.resonance", 8 });
@@ -768,6 +775,7 @@ void DeckPanel::showPadMenu (int pad, juce::Rectangle<float> area)
     menu.addSectionHeader ("Hot cue " + juce::String::charToString ((juce::juce_wchar) ('A' + pad)));
     addCueColourItems (menu, 100, current);
     menu.addSeparator();
+    menu.addSubMenu ("Move to pad", moveToPadMenu (st, pad));
     menu.addItem (2, "Rename...");
     menu.addItem (1, "Delete   (shift + click)");
     const auto screen = localAreaToGlobal (area.toNearestInt());
@@ -781,6 +789,7 @@ void DeckPanel::showPadMenu (int pad, juce::Rectangle<float> area)
         if (result == 1) d.post (Deck::Cmd::hotCueDelete, 0.0, pad, true);
         else if (result == 2 && safe->onRenameCue)
             safe->onRenameCue (safe->deck, true, pad, safe->editor != nullptr ? safe->editor->cueName (safe->deck, true, pad) : juce::String());
+        else if (result >= 400 && result < 408 && safe->editor != nullptr) safe->editor->moveHotCue (safe->deck, pad, result - 400);
         else if (handleCueColourMenu (result, 100, screen, current, setColour)) {}
     });
 }

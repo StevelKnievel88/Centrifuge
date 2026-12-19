@@ -40,6 +40,8 @@ public:
         target: 0 marker, 1 loop marker, 2 active loop marker, 3 cycle loop marker, 4 hot cue, 5 hot loop.
         A point becoming a loop gets loopBeats beats. */
     void convertCue (int deck, bool fromHot, int index, int target, double loopBeats);
+    /** Moves hot cue `from` to pad `to`; if `to` has one, the two swap. */
+    void moveHotCue (int deck, int from, int to);
     static std::vector<float> lowOnsets (const TrackAudio& a, double& hop);   // hop in: wanted, out: actual
     double currentBpm (int deck) const;
 

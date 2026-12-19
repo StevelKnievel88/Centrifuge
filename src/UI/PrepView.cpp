@@ -61,17 +61,20 @@ void PrepView::resized()
     rowHeader = r.removeFromTop (44);
     r.removeFromTop (6);
     rowOverview = r.removeFromTop (46);
-    // the stem controls sit beside the overview, like the decks' stem buttons
-    rowStems = rowOverview.removeFromRight (juce::jmin (330, rowOverview.getWidth() / 3));
-    rowOverview.removeFromRight (8);
     r.removeFromTop (6);
+    // under the waveform, laid out like a PLAY deck: pads, jumps (and PREP's marking buttons), transport + stems;
+    // then the beat grid editor
     rowGrid = r.removeFromBottom (26);
+    r.removeFromBottom (6);
+    rowControls = r.removeFromBottom (30);
+    r.removeFromBottom (6);
+    rowJump = r.removeFromBottom (26);
     r.removeFromBottom (6);
     rowPads = r.removeFromBottom (28);
     r.removeFromBottom (6);
-    rowTransport = r.removeFromBottom (30);
-    r.removeFromBottom (6);
     rowWave = r;
+    // the stems take what's left of the transport row (CUE, PLAY, the loop buttons before them)
+    rowStems = rowControls.withTrimmedLeft (58 + 6 + 58 + 14 + 176 + 14);
     waves.setBounds (rowWave);
     overviewWidth = 0;
 }
@@ -194,10 +197,10 @@ void PrepView::paint (juce::Graphics& g)
 
             r.removeFromLeft (8.0f);
             g.setColour (Theme::text);
-            g.setFont (Theme::font (17.0f, true));
-            g.drawText (track->info.title, r.removeFromTop (24.0f), juce::Justification::bottomLeft, true);
+            g.setFont (Theme::font (21.0f, true));
+            g.drawText (track->info.title, r.removeFromTop (25.0f), juce::Justification::bottomLeft, true);
             g.setColour (Theme::textDim);
-            g.setFont (Theme::font (13.0f));
+            g.setFont (Theme::font (16.0f));
             g.drawText (track->info.artist, r, juce::Justification::topLeft, true);
         }
         else
@@ -269,12 +272,17 @@ void PrepView::paint (juce::Graphics& g)
                 g.fillRect (r.withRight (xOfD (t)));
                 if (overviewGrid) paintOverviewGrid (g, r, track->grid, st.lengthSec.load(), &fold, track->phrases.empty() ? 0.0f : overviewStripHeight (r.getHeight()), overviewStripHeight (r.getHeight()));
                 {
-                    // the part the zoomed waveform shows (under the marks, above the phrases)
-                    const double vis = waves.getVisibleSeconds();
-                    const double ph = waves.getPlayheadPosition();
-                    paintOverviewViewBox (g, r, xOfD (t - vis * ph), xOfD (t + vis * (1.0 - ph)), Theme::deckColour (deckIndex), ! track->phrases.empty(), overviewGrid ? overviewStripHeight (r.getHeight()) : 0.0f);
+                    // the loop playing now, like a saved active loop
+                    const double lpIn = st.loopInSec.load(), lpOut = st.loopOutSec.load(), lpPos = st.positionSec.load();
+                    if (st.loopActive.load() && lpIn >= 0 && lpOut > lpIn && lpPos >= lpIn - 0.005 && lpPos <= lpOut + 0.005)
+                        paintEngagedLoop (g, r, xOfD (fold.toDisplay (lpIn)), xOfD (fold.toDisplay (lpOut)));
                 }
+                // the part the zoomed waveform shows: the full height, like the playhead (tint under the marks, outline over them)
+                const double vis = waves.getVisibleSeconds();
+                const double vph = waves.getPlayheadPosition();
+                paintOverviewViewBox (g, r, xOfD (t - vis * vph), xOfD (t + vis * (1.0 - vph)), Theme::deckColour (deckIndex), true, 0.0f, 1);
                 paintOverviewMarks (g, r, TrackMarks::fromDeck (st, track->phrases, track.get()), false, &fold);
+                paintOverviewViewBox (g, r, xOfD (t - vis * vph), xOfD (t + vis * (1.0 - vph)), Theme::deckColour (deckIndex), true, 0.0f, 2);
                 if (st.stemsReady.load() && st.stemsProgress.load() < 0.999f)
                 {
                     auto lab = juce::Rectangle<float> (r.getRight() - 112.0f, r.getBottom() - 13.0f, 112.0f, 13.0f);
@@ -290,61 +298,118 @@ void PrepView::paint (juce::Graphics& g)
         }
     }
 
-    paintStems (g, rowStems.toFloat());
-
-    // --- Transport: cue, play, loop, locator, skip, beat jump, zoom ------------------------
+    // --- Jump row: beat jumps | previous / next marker | PREP's marking buttons | zoom ------------
     {
-        auto r = rowTransport.toFloat();
-        const bool playing = st.playing.load();
-        chip (g, r.removeFromLeft (56.0f), "CUE", loaded && ! playing, Theme::accent, "cue");
-        r.removeFromLeft (4.0f);
-        chip (g, r.removeFromLeft (64.0f), playing ? "PAUSE" : "PLAY", playing, Theme::good, "play");
-        r.removeFromLeft (12.0f);
-        const auto sizeText = loopBeats >= 1.0 ? juce::String ((int) std::lround (loopBeats)) : "1/" + juce::String ((int) std::lround (1.0 / loopBeats));
-        chip (g, r.removeFromLeft (24.0f), "<", false, Theme::accent, "loopsize.halve");
-        chip (g, r.removeFromLeft (46.0f).reduced (1.0f, 0.0f), sizeText, st.loopActive.load(), Theme::accent, "loop.toggle");
-        chip (g, r.removeFromLeft (24.0f), ">", false, Theme::accent, "loopsize.double");
-        r.removeFromLeft (8.0f);
-        chip (g, r.removeFromLeft (70.0f), "MARKER", false, Theme::bad, "locator.add");
-        r.removeFromLeft (4.0f);
-        chip (g, r.removeFromLeft (76.0f), "LOOP MARK", false, juce::Colour (activeLoopLine), "looploc.add");
-        r.removeFromLeft (4.0f);
-        chip (g, r.removeFromLeft (76.0f), "STEM MARK", false, Theme::stemColour (3), "stemloc.add");
-        r.removeFromLeft (4.0f);
-        chip (g, r.removeFromLeft (56.0f), "NOTE", false, Theme::text, "note.add");
-        r.removeFromLeft (4.0f);
-        const bool pending = st.skipPendingFrom.load() >= 0.0;
-        chip (g, r.removeFromLeft (64.0f), pending ? "SKIP TO" : "SKIP", pending, skipColour, "skip.set");
-        r.removeFromLeft (12.0f);
-        chip (g, r.removeFromLeft (56.0f), "KEYS", keysShown, Theme::warn, "keys");   // the keyboard, to play over the track
-        r.removeFromLeft (12.0f);
+        auto r = rowJump.toFloat();
+        psyched::paintLabel (g, "Jump", r.removeFromLeft (36.0f), juce::Justification::centredLeft);
 
         auto zoom = r.removeFromRight (82.0f);
         const double vis = waves.getVisibleSeconds();
         chip (g, zoom.removeFromLeft (26.0f), "-", false, Theme::sync, "zoom.out");
         psyched::paintLabel (g, juce::String (vis, vis < 10.0 ? 1 : 0) + "s", zoom.removeFromLeft (30.0f), juce::Justification::centred, Theme::textDim, 9.5f);
         chip (g, zoom.removeFromLeft (26.0f), "+", false, Theme::sync, "zoom.in");
-        r.removeFromRight (10.0f);
+        r.removeFromRight (14.0f);
+        paintSectionDivider (g, r.getRight() + 7.0f, r);
 
+        // the marking buttons, right of the marker buttons
+        struct M { juce::String text; float w; juce::Colour c; const char* id; bool lit; };
+        const bool pending = st.skipPendingFrom.load() >= 0.0;
+        const M marks[] = { { "MARKER", 66.0f, Theme::bad, "locator.add", false },
+                            { "LOOP MARK", 74.0f, juce::Colour (activeLoopLine), "looploc.add", false },
+                            { "STEM MARK", 74.0f, Theme::stemColour (3), "stemloc.add", false },
+                            { "NOTE", 50.0f, Theme::text, "note.add", false },
+                            { pending ? "SKIP TO" : "SKIP", 60.0f, skipColour, "skip.set", pending },
+                            { "KEYS", 50.0f, Theme::warn, "keys", keysShown } };
+        float marksW = 0.0f;
+        for (auto& m : marks) marksW += m.w + 4.0f;
+        auto marksArea = r.removeFromRight (marksW - 4.0f);
+        r.removeFromRight (14.0f);
+        paintSectionDivider (g, r.getRight() + 7.0f, r);
+        for (auto& m : marks)
         {
-            // previous / next marker (hot cues and locators), when stopped
-            const bool canCall = track != nullptr && ! deck().state().playing.load();
-            chip (g, r.removeFromLeft (22.0f), "|<", false, canCall ? Theme::bad : Theme::textFaint, "mark.prev");
-            r.removeFromLeft (2.0f);
-            chip (g, r.removeFromLeft (22.0f), ">|", false, canCall ? Theme::bad : Theme::textFaint, "mark.next");
-            r.removeFromLeft (10.0f);
+            chip (g, marksArea.removeFromLeft (m.w), m.text, m.lit, m.c, m.id);
+            marksArea.removeFromLeft (4.0f);
         }
-        psyched::paintLabel (g, "Jump", r.removeFromLeft (36.0f), juce::Justification::centredLeft);
+
+        // previous / next marker (hot cues and locators), when stopped - as on PLAY
+        {
+            auto nav = r.removeFromRight (98.0f);
+            r.removeFromRight (14.0f);
+            paintSectionDivider (g, r.getRight() + 7.0f, r);
+            const bool canCall = track != nullptr && ! st.playing.load();
+            const auto mc = canCall ? Theme::bad : Theme::textFaint;
+            auto prev = nav.removeFromLeft (24.0f);
+            auto next = nav.removeFromRight (24.0f);
+            chip (g, prev, {}, false, mc, "mark.prev");
+            chip (g, next, {}, false, mc, "mark.next");
+            paintMarkerNavIcon (g, prev, -1, canCall ? psyched::Colours::chipInk : Theme::textFaint);
+            paintMarkerNavIcon (g, next, 1, canCall ? psyched::Colours::chipInk : Theme::textFaint);
+            psyched::paintLabel (g, "Marker", nav, juce::Justification::centred, Theme::textDim, 9.5f);
+        }
+
+        // beat jumps: triangles either side of the size, like PLAY
         const std::pair<int, const char*> sizes[] = { { 1, "1 BEAT" }, { 4, "1 BAR" }, { 8, "2 BARS" }, { 16, "4 BARS" } };
-        const float gw = juce::jlimit (60.0f, 100.0f, (r.getWidth() - 3 * 6.0f) / 4.0f);   // each size tight between its buttons
+        const float gw = juce::jlimit (60.0f, 104.0f, (r.getWidth() - 3 * 8.0f) / 4.0f);
         for (int k = 0; k < 4; ++k)
         {
             auto grp = r.removeFromLeft (gw);
-            if (k < 3) r.removeFromLeft (6.0f);
-            chip (g, grp.removeFromLeft (22.0f), "<", false, Theme::sync, "jump.back." + juce::String (sizes[k].first));
-            chip (g, grp.removeFromRight (22.0f), ">", false, Theme::sync, "jump.fwd." + juce::String (sizes[k].first));
-            psyched::paintLabel (g, sizes[k].second, grp, juce::Justification::centred, Theme::textDim, 9.5f);
+            if (k < 3) r.removeFromLeft (8.0f);
+            auto back = grp.removeFromLeft (22.0f).reduced (0.0f, 2.0f);
+            auto fwd = grp.removeFromRight (22.0f).reduced (0.0f, 2.0f);
+            for (auto [b, left] : { std::pair<juce::Rectangle<float>, bool> { back, true }, { fwd, false } })
+            {
+                auto t = b.reduced (2.0f, 1.0f);
+                juce::Path tri;
+                if (left) tri.addTriangle (t.getRight(), t.getY(), t.getRight(), t.getBottom(), t.getX(), t.getCentreY());
+                else      tri.addTriangle (t.getX(), t.getY(), t.getX(), t.getBottom(), t.getRight(), t.getCentreY());
+                const bool held = heldAction == juce::String ("jump.") + (left ? "back." : "fwd.") + juce::String (sizes[k].first);
+                g.setColour (Theme::sync.withAlpha (held ? 0.7f : 0.28f));
+                g.fillPath (tri);
+                g.setColour (Theme::sync);
+                g.strokePath (tri, juce::PathStrokeType (1.2f));
+            }
+            regions.push_back ({ back, "jump.back." + juce::String (sizes[k].first), 0 });
+            regions.push_back ({ fwd, "jump.fwd." + juce::String (sizes[k].first), 0 });
+            psyched::paintChip (g, grp.reduced (3.0f, 2.0f), sizes[k].second, Theme::sync, psyched::ChipState::off);
         }
+    }
+
+    // --- Transport + stems: CUE PLAY | loop | resonance + stems, like PLAY --------------------
+    {
+        auto r = rowControls.toFloat();
+        const bool playing = st.playing.load();
+        chip (g, r.removeFromLeft (58.0f).reduced (0.0f, 2.0f), "CUE", loaded && ! playing, Theme::accent, "cue");
+        r.removeFromLeft (6.0f);
+        {
+            auto play = r.removeFromLeft (58.0f).reduced (0.0f, 2.0f);
+            chip (g, play, {}, playing, Theme::good, "play");
+            juce::Path icon;
+            const auto c = play.getCentre();
+            if (playing)
+            {
+                icon.addRectangle (c.x - 6.0f, c.y - 7.0f, 4.0f, 14.0f);
+                icon.addRectangle (c.x + 2.0f, c.y - 7.0f, 4.0f, 14.0f);
+            }
+            else
+                icon.addTriangle (c.x - 5.0f, c.y - 8.0f, c.x - 5.0f, c.y + 8.0f, c.x + 8.0f, c.y);
+            g.setColour (playing ? Theme::good : psyched::Colours::chipInk);
+            g.fillPath (icon);
+        }
+        r.removeFromLeft (14.0f);
+        paintSectionDivider (g, r.getX() - 7.0f, r);
+        auto vfit = [] (juce::Rectangle<float> b) { return b.withSizeKeepingCentre (b.getWidth(), juce::jmin (b.getHeight(), 24.0f)); };
+        const auto sizeText = loopBeats >= 1.0 ? juce::String ((int) std::lround (loopBeats)) : "1/" + juce::String ((int) std::lround (1.0 / loopBeats));
+        chip (g, vfit (r.removeFromLeft (22.0f)), "<", false, Theme::accent, "loopsize.halve");
+        chip (g, vfit (r.removeFromLeft (44.0f)).reduced (1.0f, 0.0f), sizeText, st.loopActive.load(), Theme::accent, "loop.toggle");
+        chip (g, vfit (r.removeFromLeft (22.0f)), ">", false, Theme::accent, "loopsize.double");
+        r.removeFromLeft (4.0f);
+        const bool hasLoop = st.loopInSec.load() >= 0.0 && st.loopOutSec.load() > st.loopInSec.load();
+        chip (g, vfit (r.removeFromLeft (26.0f)), "IN", st.loopInSec.load() >= 0.0 && ! hasLoop, Theme::accent, "loop.in");
+        chip (g, vfit (r.removeFromLeft (32.0f)).reduced (1.0f, 0.0f), "OUT", st.loopActive.load(), Theme::accent, "loop.out");
+        chip (g, vfit (r.removeFromLeft (26.0f)), "RE", hasLoop && st.loopActive.load(), Theme::accent, "loop.reloop");
+        r.removeFromLeft (14.0f);
+        paintSectionDivider (g, r.getX() - 7.0f, r);
+        paintStems (g, rowStems.toFloat());
     }
 
     // --- Hot cue pads ------------------------------------------------------------------
@@ -889,6 +954,9 @@ void PrepView::action (const juce::String& id, bool down)
     }
     else if (id == "locator.add") post (C::locatorAdd, -1.0);
     else if (id == "skip.set") post (C::skipSet);
+    else if (id == "loop.in") post (C::loopIn);
+    else if (id == "loop.out") post (C::loopOut);
+    else if (id == "loop.reloop") post (C::reloopExit);
     else if (id == "mark.prev") post (C::memoryCuePrev);
     else if (id == "mark.next") post (C::memoryCueNext);
     else if (id.startsWith ("jump."))
@@ -1296,6 +1364,7 @@ void PrepView::showPadMenu (int pad, juce::Rectangle<float> area)
     addCueColourItems (m, 100, current);
     m.addSeparator();
     m.addSubMenu ("Change to", changeToMenu (true, isLoop));
+    m.addSubMenu ("Move to pad", moveToPadMenu (st, pad));
     m.addItem (2, "Rename...");
     m.addItem (1, "Delete   (shift + click)");
     const auto screen = localAreaToGlobal (area.toNearestInt());
@@ -1307,6 +1376,7 @@ void PrepView::showPadMenu (int pad, juce::Rectangle<float> area)
         if (r == 1) safe->deck().post (Deck::Cmd::hotCueDelete, 0.0, pad);
         else if (r == 2) safe->startRename (safe->entryFor (2, pad));
         else if (r >= 300 && r < 400) safe->editor.convertCue (safe->deckIndex, true, pad, (r - 300) / 10, changeToBeats (r));
+        else if (r >= 400 && r < 408) safe->editor.moveHotCue (safe->deckIndex, pad, r - 400);
         else if (handleCueColourMenu (r, 100, screen, current, setColour)) {}
     });
 }
@@ -2359,7 +2429,7 @@ void PrepView::addNoteAtPlayhead()
     editor.addNote (deckIndex, n);
     const auto& list = editor.notes (deckIndex);
     for (int i = 0; i < (int) list.size(); ++i)
-        if (std::abs (list[(size_t) i].timeSec - at) < 0.01) { listTab = 0; showNoteEditor (i, rowTransport.toFloat()); break; }
+        if (std::abs (list[(size_t) i].timeSec - at) < 0.01) { listTab = 0; showNoteEditor (i, rowJump.toFloat()); break; }
 }
 
 void PrepView::addStemLocatorAtPlayhead (juce::Rectangle<float> area)

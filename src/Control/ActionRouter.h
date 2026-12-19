@@ -17,6 +17,8 @@ public:
 
     /** Called on the message thread for browser / view actions. */
     std::function<void (const juce::String& actionId, int deck, const ActionValue&)> onAppAction;
+    /** KEY MAP: while set, called first with every action; returning true swallows it (the click picks the action). */
+    std::function<bool (const ActionDef&, const ActionValue&)> intercept;
 
     /** Whether the LED for this action should be lit (message thread). */
     bool ledState (const ActionDef& action) const;

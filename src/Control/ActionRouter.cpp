@@ -160,6 +160,7 @@ void ActionRouter::perform (const juce::String& id, const ActionValue& v)
 void ActionRouter::perform (const ActionDef& a, const ActionValue& v)
 {
     using C = Deck::Cmd;
+    if (auto fn = intercept; fn && fn (a, v)) return;
 
     if (a.deck < 0)
     {

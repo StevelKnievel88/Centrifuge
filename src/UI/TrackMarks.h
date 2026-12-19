@@ -87,22 +87,57 @@ struct TrackMarks
     double arrows, stem locators as small squares, notes as dots, and hot cues as triangles pointing up from the
     bottom in their colour. With a fold (the edited view) everything is drawn where it plays - repeats more than once,
     skipped parts not at all. */
-/** The part of the track the scrolling waveform shows, as a box on the overview (x0..x1): it stops above the phrase
-    strip and is drawn before the marks so they stay bright; a 1-pixel outline in the deck's colour. */
-inline void paintOverviewViewBox (juce::Graphics& g, juce::Rectangle<float> r, float x0, float x1, juce::Colour col, bool hasPhrases,
-                                  float topStrip = 0.0f)
+/** The part of the track the scrolling waveform shows, as a box on the overview (x0..x1), the full height of the
+    overview - from the top of the bar markers to the bottom of the phrases, like the playhead. part 1 = the tint (drawn
+    before the marks so they stay bright), 2 = the 1-pixel outline in the deck's colour (drawn after, so the strips don't
+    cover it), 3 = both. */
+inline void paintOverviewViewBox (juce::Graphics& g, juce::Rectangle<float> r, float x0, float x1, juce::Colour col, bool /*hasPhrases*/,
+                                  float /*topStrip*/ = 0.0f, int part = 3)
 {
-    const float h = r.getHeight();
-    if (hasPhrases) r.removeFromBottom (overviewStripHeight (h) + 1.0f);
-    if (topStrip > 0.0f) r.removeFromTop (topStrip + 1.0f);   // the bar grid's strip stays clear
     x0 = juce::jlimit (r.getX(), r.getRight(), x0);
     x1 = juce::jlimit (r.getX(), r.getRight(), x1);
     if (x1 - x0 < 2.0f) return;
     auto box = juce::Rectangle<float>::leftTopRightBottom (std::round (x0), r.getY(), std::round (x1), r.getBottom());
-    g.setColour (col.withAlpha (0.14f));
-    g.fillRect (box);
-    g.setColour (col.withAlpha (0.9f));
-    g.drawRect (box, 1.0f);
+    if (part & 1) { g.setColour (col.withAlpha (0.14f)); g.fillRect (box); }
+    if (part & 2) { g.setColour (col.withAlpha (0.9f)); g.drawRect (box, 1.0f); }
+}
+
+/** The loop that's playing now (from the loop buttons, a saved loop or a hot loop), drawn on an overview the way a
+    saved active loop is: a light orange tint between in and out, with orange lines at both ends. */
+inline void paintEngagedLoop (juce::Graphics& g, juce::Rectangle<float> r, float x0, float x1)
+{
+    x1 = juce::jmax (x0 + 2.0f, x1);
+    g.setColour (juce::Colour (activeLoopLine).withAlpha (0.24f));
+    g.fillRect (juce::Rectangle<float>::leftTopRightBottom (x0, r.getY(), x1, r.getBottom()));
+    g.setColour (juce::Colour (activeLoopLine));
+    g.fillRect (x0 - 0.5f, r.getY(), 1.5f, r.getHeight());
+    g.fillRect (x1 - 1.0f, r.getY(), 1.5f, r.getHeight());
+}
+
+/** Previous / next marker button icon (PLAY and PREP): a marker's triangle pointing down, with an arrow beside it
+    pointing the way it goes (dir -1 previous, the arrow on the left; +1 next, on the right). */
+inline void paintMarkerNavIcon (juce::Graphics& g, juce::Rectangle<float> b, int dir, juce::Colour c)
+{
+    auto t = b.withSizeKeepingCentre (juce::jmin (b.getWidth() - 4.0f, 18.0f), juce::jmin (b.getHeight() - 6.0f, 11.0f));
+    const float aw = t.getWidth() * 0.34f;
+    auto arrow = dir < 0 ? t.removeFromLeft (aw) : t.removeFromRight (aw);
+    t = t.reduced (1.5f, 0.0f);
+    juce::Path m;
+    m.addTriangle (t.getX(), t.getY(), t.getRight(), t.getY(), t.getCentreX(), t.getBottom());
+    juce::Path a;
+    auto ar = arrow.withSizeKeepingCentre (arrow.getWidth(), arrow.getHeight() * 0.8f);
+    if (dir < 0) a.addTriangle (ar.getRight(), ar.getY(), ar.getRight(), ar.getBottom(), ar.getX(), ar.getCentreY());
+    else         a.addTriangle (ar.getX(), ar.getY(), ar.getX(), ar.getBottom(), ar.getRight(), ar.getCentreY());
+    g.setColour (c);
+    g.fillPath (m);
+    g.fillPath (a);
+}
+
+/** A thin vertical line between groups of buttons. */
+inline void paintSectionDivider (juce::Graphics& g, float x, juce::Rectangle<float> row)
+{
+    g.setColour (Theme::line.brighter (0.25f));
+    g.fillRect (std::round (x) - 0.5f, row.getY() + 2.0f, 1.0f, row.getHeight() - 4.0f);
 }
 
 /** Size of the markers on overviews and browser previews (Settings > WAVEFORMS), 1 = standard. */

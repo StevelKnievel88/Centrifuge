@@ -43,6 +43,7 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
     void skipSplash();
     bool keyPressed (const juce::KeyPress&) override;
+    bool keyStateChanged (bool isKeyDown) override;
     static double loudnessOf (const TrackAudio& a);
     void applyAutoGain (int deck, LoadedTrack::Ptr t);
     std::map<int, double> loudness;   // by track serial (dB)
@@ -97,7 +98,9 @@ private:
     void trackAction (const std::vector<TrackInfo>& tracks, const juce::String& action);
     void countPlays();
     void clearTracks (const std::vector<TrackInfo>& tracks, const juce::String& action);
-    void analyseTracks (const std::vector<TrackInfo>& tracks, bool replace);
+    struct AnalysePick { bool grid = true, bpm = true, key = true, waveform = true, replace = false; };
+    void analyseTracks (const std::vector<TrackInfo>& tracks, AnalysePick pick);
+    void showAnalyseDialog (const std::vector<TrackInfo>& tracks);
     void writeTags (const std::vector<TrackInfo>& tracks);
     juce::int64 libraryIdFor (const TrackInfo& t, bool addIfMissing);
     juce::Rectangle<int> phaseArea;
@@ -193,6 +196,12 @@ private:   // (after the browser: it shows it)
     void startRecording (bool askSource);
     void stopRecording();
     StyledTextButton recButton { "REC", "rec" };
+    // KEY MAP: click a control, then press a key
+    StyledTextButton keyMapButton { "KEY MAP", "keymap" };
+    std::atomic<bool> keyMapLearning { false };
+    juce::String keyMapAction;                 // the control clicked, waiting for its key
+    std::map<int, juce::String> heldKeys;      // key code -> action held down (released when the key comes up)
+    void setKeyMapLearning (bool on);
     juce::String recText;
     bool recNaming = false;
     int dragging = 0, dragStartValue = 0;

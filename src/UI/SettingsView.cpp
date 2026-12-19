@@ -2,6 +2,8 @@
 #include "../Stems/DemucsSeparator.h"
 #include "Theme.h"
 #include "ColourPicker.h"
+#include "KeyBindingsView.h"
+#include "PaletteEditorView.h"
 #include "../Library/RekordboxMasterDb.h"
 #include "../App/Features.h"
 #include "../Audio/TrackAudio.h"
@@ -317,6 +319,12 @@ public:
         add (&longPress, 28, "Long press time (s)");
         setupSlider (longPress, 0.25, 1.0, 0.05, settings.longPressSec);
         longPress.onValueChange = [this] { settings.longPressSec = longPress.getValue(); onChanged(); };
+
+        addSection ("COLOUR PALETTES");
+        add (&paletteView, PaletteEditorView::preferredHeight, {});
+
+        addSection ("KEYBOARD SHORTCUTS");
+        add (&keysView, keysView.preferredHeight(), {});
 
         addSection ("STREAMING TO THE XDJ-XZ SCREEN");
         add (&xzScreenOn, 28, {});
@@ -858,6 +866,22 @@ private:
     } modelsRow { settings, [this] { onChanged(); } };
     juce::TextButton browseDb { "BROWSE..." }, reloadDb { "RELOAD LIBRARY" };
     juce::Slider zoom, jogTicks, stemThreads, mp3Offset, playhead;
+    KeyBindingsView keysView;
+    PaletteEditorView paletteView;
+public:
+    /** Opens a folded section and gives the y of its title (-1 if it isn't on this page). */
+    int showSection (const juce::String& title)
+    {
+        for (auto& row : rows)
+            if (row.comp == nullptr && row.label == title)
+            {
+                if (settings.collapsedSections.contains (title)) { settings.collapsedSections.removeString (title); resized(); }
+                if (title == "COLOUR PALETTES") paletteView.refresh();
+                return row.labelBounds.getY();
+            }
+        return -1;
+    }
+private:
     struct VinylRow { juce::ToggleButton brakeOn, startOn; juce::Slider brake, start, release; };
     std::array<VinylRow, 2> vinyl;
     juce::ToggleButton throwOn, autoGain, autoMaster;
@@ -890,6 +914,11 @@ SettingsView::~SettingsView() = default;
 
 void SettingsView::refreshRouting() { content->refreshRouting(); }
 void SettingsView::refreshValues() { content->refreshValues(); }
+void SettingsView::showSection (const juce::String& title)
+{
+    const int y = content->showSection (title);
+    if (y >= 0) viewport.setViewPosition (0, juce::jmax (0, y - 10));
+}
 
 void SettingsView::paint (juce::Graphics&) {}
 

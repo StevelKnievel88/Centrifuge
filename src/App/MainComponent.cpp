@@ -1,5 +1,8 @@
 #include "BinaryData.h"
 #include "MainComponent.h"
+#include "../Control/KeyBindings.h"
+#include "../UI/KeyBindingsView.h"
+#include "../UI/ColourPicker.h"
 #include "../UI/ListDialogs.h"
 #include "../Library/UserLists.h"
 #include "../Library/KeyOpinions.h"
@@ -92,6 +95,7 @@ MainComponent::MainComponent()
             editor.setEditTargets (d, false, true);   // one library: edits go to Centrifuge's version only
     editor.onMessage = [this] (const juce::String& m) { flash (m); };
     editor.cuesFollowGrid = settings.cuesFollowGrid;
+    SavedColours::openEditor = [this] { showPage (3); settingsView.showSection ("COLOUR PALETTES"); };
     editor.onCuesFollowGridChanged = [this] (bool on) { settings.cuesFollowGrid = on; settings.save(); };
     for (auto* dp : { &deck1, &deck2 })
     {
@@ -317,6 +321,29 @@ MainComponent::MainComponent()
 
     addAndMakeVisible (masterVolume);
     addAndMakeVisible (recButton);
+    addAndMakeVisible (keyMapButton);
+    keyMapButton.setClickingTogglesState (false);
+    keyMapButton.setTooltip ("Keyboard mapping: click a button on a deck, then press the key for it (Esc ends). "
+                             "All the keys are listed in Settings > KEYBOARD SHORTCUTS.");
+    keyMapButton.onClick = [this] { setKeyMapLearning (! keyMapLearning.load()); };
+    // set once: while KEY MAP is on, the next button pressed picks the action (and doesn't happen)
+    router.intercept = [this] (const ActionDef& a, const ActionValue& v)
+    {
+        if (! keyMapLearning.load() || a.kind != ActionKind::button) return false;
+        if (v.down)
+        {
+            const auto id = a.id;
+            juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this), id]
+            {
+                if (safe == nullptr || ! safe->keyMapLearning.load()) return;
+                safe->keyMapAction = id;
+                const auto key = KeyBindings::get().keyFor (id);
+                safe->flash (KeyBindingsView::describe (id) + (key.isNotEmpty() ? "  (now " + key + ")" : juce::String()) + "  -  press its key (Backspace clears, Esc stops)");
+                safe->grabKeyboardFocus();
+            });
+        }
+        return true;
+    };
     recButton.stateNames = { "NOT RECORDING", "RECORDING", "PRESSED", "ARMED" };
     recButton.setColour (juce::TextButton::buttonOnColourId, Theme::bad);
     recButton.paintExtra = [this] (juce::Graphics& g, juce::Rectangle<float> b)
@@ -846,14 +873,14 @@ void MainComponent::paint (juce::Graphics& g)
 
     // Status pills (right side)
     auto pills = topBar.withSizeKeepingCentre (topBar.getWidth(), 34).reduced (10, 0).withLeft (phaseArea.getRight() + 14 + 30)
-                       .withRight (recButton.getX() - 8).toFloat();
-    float leftmostPill = (float) recButton.getX() - 8.0f;
+                       .withRight (keyMapButton.getX() - 8).toFloat();
+    float leftmostPill = (float) keyMapButton.getX() - 8.0f;
     statusMenuRect = {};
     if (statusCompact)
     {
         // everything in one STATUS menu next to REC, its dot the worst of them
         pills = {};
-        auto pr = juce::Rectangle<float> ((float) recButton.getX() - 8.0f - 112.0f, (float) recButton.getY(), 112.0f, (float) recButton.getHeight());
+        auto pr = juce::Rectangle<float> ((float) keyMapButton.getX() - 8.0f - 112.0f, (float) recButton.getY(), 112.0f, (float) recButton.getHeight());
         const bool bad = audioStatus.startsWith ("No") || midiStatus == "No device detected" || cpu >= 0.8;
         drawPill (g, pr, juce::String ("STATUS ") + juce::String::charToString (0x25be), bad ? Theme::bad : cpu >= 0.5 ? Theme::warn : Theme::good);
         statusMenuRect = pr.toNearestInt();
@@ -873,9 +900,18 @@ void MainComponent::paint (juce::Graphics& g)
             auto bar = meters.withHeight (bh).translated (0.0f, ch * (bh + 1.0f));
             g.setColour (psyched::Colours::edge2);
             g.fillRect (bar);
+            // like a hardware meter: green, orange towards the top, red only at the very end (by position, not level)
             const float pk = juce::jlimit (0.0f, 1.0f, pks[ch]);
-            g.setColour (pk > 0.98f ? Theme::bad : pk > 0.7f ? Theme::warn : Theme::good);
-            g.fillRect (bar.withWidth (bar.getWidth() * std::sqrt (pk)));
+            const float lit = bar.getWidth() * std::sqrt (pk);
+            const float zones[3][2] = { { 0.0f, 0.78f }, { 0.78f, 0.93f }, { 0.93f, 1.0f } };
+            const juce::Colour cols[3] = { Theme::good, Theme::warn, Theme::bad };
+            for (int z = 0; z < 3; ++z)
+            {
+                const float a = bar.getWidth() * zones[z][0], b = juce::jmin (lit, bar.getWidth() * zones[z][1]);
+                if (b <= a) break;
+                g.setColour (cols[z]);
+                g.fillRect (bar.withX (bar.getX() + a).withWidth (b - a));
+            }
         }
     }
     auto pill = [&] (const juce::String& text, juce::Colour dot, float w)
@@ -932,6 +968,7 @@ void MainComponent::resized()
         masterVolume.setBounds (sa);
     }
     recButton.setBounds (masterArea.getX() - 112, masterArea.getY(), 104, masterArea.getHeight());   // as tall as the status boxes
+    keyMapButton.setBounds (recButton.getX() - 92, masterArea.getY(), 84, masterArea.getHeight());
 
     // page buttons, a little apart
     auto tabs = topBar.withTrimmedLeft (262).withWidth (5 * 92).withSizeKeepingCentre (5 * 92, 28);
@@ -947,7 +984,7 @@ void MainComponent::resized()
     const int meterX = 262 + 5 * 92 + 18;
     const int meterH = topBar.getHeight() - 20;
     int meterW = (int) PhaseMeter::widthFor (settings.phraseBars, (float) meterH);
-    const int roomRight = recButton.getX() - 8;
+    const int roomRight = keyMapButton.getX() - 8;
     statusCompact = settings.statusFolded || meterX + meterW + 44 + (int) fullStatusWidth() > roomRight;
     meterW = juce::jmin (meterW, roomRight - (statusCompact ? 130 : 0) - 14 - meterX);
     phaseArea = juce::Rectangle<int> (meterX, topBar.getY() + 10, juce::jmax (120, meterW), meterH);
@@ -955,7 +992,7 @@ void MainComponent::resized()
     statusFold.setVisible (! statusCompact || settings.statusFolded);
     statusFold.setButtonText (settings.statusFolded ? "<" : ">");
     // the fold button sits just left of the status boxes (folded: just left of REC); paint() keeps it there
-    statusFold.setBounds (recButton.getX() - 30, topBar.getCentreY() - 14, 22, 28);
+    statusFold.setBounds (keyMapButton.getX() - 30, topBar.getCentreY() - 14, 22, 28);
 
     deck1.setVisible (page == 0 && ! browserExpanded);
     deck2.setVisible (page == 0 && ! browserExpanded);
@@ -1532,7 +1569,7 @@ void MainComponent::trackAction (const std::vector<TrackInfo>& tracks, const juc
     }
     if (action == "analyse" || action == "analyse.again")
     {
-        analyseTracks (tracks, action == "analyse.again");
+        showAnalyseDialog (tracks);
         return;
     }
     if (action.startsWith ("clear."))
@@ -1612,8 +1649,84 @@ void MainComponent::clearTracks (const std::vector<TrackInfo>& tracks, const juc
     flash (n > 0 ? "Cleared on " + juce::String (n) + (n == 1 ? " track" : " tracks") : juce::String ("Nothing to clear"));
 }
 
-void MainComponent::analyseTracks (const std::vector<TrackInfo>& tracks, bool replace)
+namespace
 {
+    /** Analyse...: which parts, and whether to replace what's there. */
+    class AnalysePickPanel : public juce::Component
+    {
+    public:
+        AnalysePickPanel (int parts, bool replace)
+        {
+            const char* names[] = { "Beat grid", "BPM", "Key", "Waveform (browser preview)" };
+            for (int i = 0; i < 4; ++i)
+            {
+                auto* b = boxes.add (new juce::ToggleButton (names[i]));
+                b->setToggleState ((parts >> i) & 1, juce::dontSendNotification);
+                b->onClick = [this] { all.setToggleState (allOn(), juce::dontSendNotification); };
+                addAndMakeVisible (b);
+            }
+            all.setButtonText ("All");
+            all.setToggleState (allOn(), juce::dontSendNotification);
+            all.onClick = [this] { for (auto* b : boxes) b->setToggleState (all.getToggleState(), juce::dontSendNotification); };
+            addAndMakeVisible (all);
+            fill.setButtonText ("Only fill in what's missing");
+            over.setButtonText ("Replace what's there");
+            fill.setRadioGroupId (77); over.setRadioGroupId (77);
+            (replace ? over : fill).setToggleState (true, juce::dontSendNotification);
+            addAndMakeVisible (fill); addAndMakeVisible (over);
+            setSize (340, 7 * 26 + 18);
+        }
+        void resized() override
+        {
+            auto r = getLocalBounds();
+            for (auto* b : boxes) b->setBounds (r.removeFromTop (26));
+            all.setBounds (r.removeFromTop (26));
+            r.removeFromTop (18);
+            fill.setBounds (r.removeFromTop (26));
+            over.setBounds (r.removeFromTop (26));
+        }
+        void paint (juce::Graphics& g) override
+        {
+            g.setColour (Theme::line);
+            g.fillRect (0, 5 * 26 + 8, getWidth(), 1);
+        }
+        int parts() const { int p = 0; for (int i = 0; i < 4; ++i) if (boxes[i]->getToggleState()) p |= 1 << i; return p; }
+        bool replace() const { return over.getToggleState(); }
+    private:
+        bool allOn() const { for (auto* b : boxes) if (! b->getToggleState()) return false; return true; }
+        juce::OwnedArray<juce::ToggleButton> boxes;
+        juce::ToggleButton all, fill, over;
+    };
+}
+
+void MainComponent::showAnalyseDialog (const std::vector<TrackInfo>& tracks)
+{
+    if (tracks.empty()) return;
+    auto panel = std::make_shared<AnalysePickPanel> (settings.analyseParts, settings.analyseReplace);
+    auto* w = new juce::AlertWindow ("Analyse " + juce::String ((int) tracks.size()) + (tracks.size() == 1 ? " track" : " tracks"),
+                                     "Tick what to analyse:", juce::MessageBoxIconType::NoIcon);
+    w->addCustomComponent (panel.get());
+    w->addButton ("ANALYSE", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("CANCEL", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<MainComponent> safe (this);
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([safe, panel, tracks] (int r)
+    {
+        if (safe == nullptr || r != 1) return;
+        const int p = panel->parts();
+        if (p == 0) { safe->flash ("Nothing ticked - nothing analysed"); return; }
+        safe->settings.analyseParts = p;
+        safe->settings.analyseReplace = panel->replace();
+        safe->settings.save();
+        AnalysePick pick;
+        pick.grid = p & 1; pick.bpm = p & 2; pick.key = p & 4; pick.waveform = p & 8;
+        pick.replace = panel->replace();
+        safe->analyseTracks (tracks, pick);
+    }), true);
+}
+
+void MainComponent::analyseTracks (const std::vector<TrackInfo>& tracks, AnalysePick pick)
+{
+    const bool replace = pick.replace;
     if (importing.load()) { flash ("Another job is running - try again when it's done"); return; }
     importing = true;
     importProgress = 0.0f;
@@ -1624,8 +1737,11 @@ void MainComponent::analyseTracks (const std::vector<TrackInfo>& tracks, bool re
     FileImporter::Options o;
     std::tie (o.minBpm, o.maxBpm) = settings.analysisBpmRange();
     o.mp3OffsetMs = settings.mp3OffsetMs;
+    o.grid = pick.grid || pick.bpm;
+    o.key = pick.key;
+    o.waveform = pick.waveform;
     juce::Component::SafePointer<MainComponent> safe (this);
-    importPool.addJob ([this, safe, tracks, o, replace]
+    importPool.addJob ([this, safe, tracks, o, replace, pick]
     {
         int done = 0, failed = 0;
         for (size_t i = 0; i < tracks.size() && ! stopImport.load(); ++i)
@@ -1642,12 +1758,12 @@ void MainComponent::analyseTracks (const std::vector<TrackInfo>& tracks, bool re
             if (! FileImporter::analyseFile (fileLoader, t.file, o, info, version, error, &stopImport)) { ++failed; continue; }
             ++done;
             // Stems already made: the key from the bass stem (root) and the instrument / vocal stems (major or minor)
-            if (stems.hasCachedStems (t))
+            if (pick.key && stems.hasCachedStems (t))
                 if (auto audio = fileLoader.load (t.file, error, &stopImport))
                     if (auto st = stems.loadCachedStems (t, *audio))
                         if (auto k = TrackAnalyser::detectKeyV2 (*audio, st.get(), &version.beats); k.isNotEmpty())
                             info.key = k;
-            juce::MessageManager::callAsync ([safe, t, info, version, replace]
+            juce::MessageManager::callAsync ([safe, t, info, version, replace, pick]
             {
                 if (safe == nullptr) return;
                 auto& self = *safe;
@@ -1655,26 +1771,28 @@ void MainComponent::analyseTracks (const std::vector<TrackInfo>& tracks, bool re
                 if (id != 0)
                 {
                     // the grid: replaced, or only where there isn't one yet
-                    self.editor.editLibraryTrack (id, [&version, replace] (TrackVersion& v)
-                    {
-                        if (replace || v.beats.size() < 2) v.beats = version.beats;
-                    });
+                    if (pick.grid && version.beats.size() >= 2)
+                        self.editor.editLibraryTrack (id, [&version, replace] (TrackVersion& v)
+                        {
+                            if (replace || v.beats.size() < 2) v.beats = version.beats;
+                        });
                     if (auto lt = self.centrifugeLibrary.get (id))
                     {
                         auto ni = lt->info;
-                        if (replace || ni.bpm <= 0.0) ni.bpm = info.bpm;
-                        if (replace || ni.key.isEmpty()) ni.key = info.key;
+                        if (pick.bpm && info.bpm > 0.0 && (replace || ni.bpm <= 0.0)) ni.bpm = info.bpm;
+                        if (pick.key && info.key.isNotEmpty() && (replace || ni.key.isEmpty())) ni.key = info.key;
                         if (ni.durationSec <= 0.0) ni.durationSec = info.durationSec;
                         self.centrifugeLibrary.setInfo (id, ni);
                         // the two key detectors disagree: keep both until you pick one (right-click > Key)
                         const auto a = MusicalKey::parse (info.keyAlt), o = MusicalKey::parse (ni.key);
-                        if (a.isValid() && o.isValid() && (a.pitch != o.pitch || a.minor != o.minor) && ni.key == info.key)
+                        if (! pick.key) {}
+                        else if (a.isValid() && o.isValid() && (a.pitch != o.pitch || a.minor != o.minor) && ni.key == info.key)
                             KeyOpinions::set (id, ni.key, info.keyAlt);
                         else if (ni.key == info.key)
                             KeyOpinions::clear (id);
                     }
                 }
-                self.browser.forgetPreview (t.file.getFullPathName());
+                if (pick.waveform) self.browser.forgetPreview (t.file.getFullPathName());
             });
         }
         juce::MessageManager::callAsync ([safe, done, failed]
@@ -2067,8 +2185,68 @@ void MainComponent::startSetList (bool record)
     if (record && ! recorder.isRecording()) startRecording (false);
 }
 
+void MainComponent::setKeyMapLearning (bool on)
+{
+    keyMapLearning = on;
+    keyMapAction = {};
+    keyMapButton.setToggleState (on, juce::dontSendNotification);
+    flash (on ? juce::String ("KEY MAP: click a button on a deck, then press its key (Esc stops)") : juce::String ("Key mapping finished"));
+    if (on) grabKeyboardFocus();
+}
+
+bool MainComponent::keyStateChanged (bool)
+{
+    // a held key came up: release its action (momentary ones like cue, search, bend)
+    for (auto it = heldKeys.begin(); it != heldKeys.end();)
+    {
+        if (! juce::KeyPress::isKeyCurrentlyDown (it->first))
+        {
+            ActionValue up; up.down = false;
+            router.perform (it->second, up);
+            it = heldKeys.erase (it);
+        }
+        else ++it;
+    }
+    return false;
+}
+
 bool MainComponent::keyPressed (const juce::KeyPress& k)
 {
+    // KEY MAP: a control was clicked, this key is for it
+    if (keyMapLearning.load())
+    {
+        if (k == juce::KeyPress::escapeKey) { setKeyMapLearning (false); return true; }
+        if (keyMapAction.isNotEmpty())
+        {
+            auto& kb = KeyBindings::get();
+            if (k == juce::KeyPress::backspaceKey || k == juce::KeyPress::deleteKey) { kb.clear (keyMapAction); flash ("Key cleared"); }
+            else if (const auto key = KeyBindings::keyId (k); key.isNotEmpty())
+            {
+                if (KeyBindings::reserved (key)) { flash (key + " is kept for the app - try another"); return true; }
+                const auto was = kb.bind (keyMapAction, key);
+                flash (key + " = " + KeyBindingsView::describe (keyMapAction) + (was.isNotEmpty() ? "  (was " + KeyBindingsView::describe (was) + ")" : juce::String()));
+            }
+            keyMapAction = {};
+            return true;
+        }
+    }
+
+    // keyboard shortcuts (Settings > KEYBOARD SHORTCUTS)
+    if (const auto key = KeyBindings::keyId (k); key.isNotEmpty() && ! KeyBindings::reserved (key))
+    {
+        const auto action = KeyBindings::get().actionFor (key);
+        if (action.isNotEmpty())
+        {
+            if (heldKeys.count (k.getKeyCode()) == 0)   // ignore the key's auto-repeat
+            {
+                heldKeys[k.getKeyCode()] = action;
+                ActionValue down; down.down = true;
+                router.perform (action, down);
+            }
+            return true;
+        }
+    }
+
     // Handy keyboard shortcuts (the XDJ-XZ remains the main controller).
     if (k == juce::KeyPress::F1Key) { showPage (0); return true; }
     if (k == juce::KeyPress::F2Key) { showPage (1); return true; }

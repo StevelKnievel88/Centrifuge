@@ -18,6 +18,7 @@ public:
         double mp3OffsetMs = 0.0;      // the app's MP3 grid correction (grids are stored in rekordbox's time)
         int threads = 0;               // 0 = automatic
         bool subfolders = true;        // folders: include their sub-folders
+        bool grid = true, key = true, waveform = true;   // which parts to analyse (BPM comes with the grid)
     };
 
     struct Result

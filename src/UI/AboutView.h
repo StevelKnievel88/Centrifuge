@@ -56,6 +56,7 @@ public:
             // the Centrifuge logo
             static const juce::Image mark = juce::ImageCache::getFromMemory (BinaryData::centrifugetopbarlogo_png, BinaryData::centrifugetopbarlogo_pngSize);
             auto lr = r.removeFromTop (44);
+            g.setOpacity (1.0f);   // images draw at the current colour's opacity (the scanlines left it at 2 %)
             if (mark.isValid()) g.drawImageWithin (mark, lr.getX(), lr.getY(), lr.getWidth(), lr.getHeight(), juce::RectanglePlacement::centred);
         }
 

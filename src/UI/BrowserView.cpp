@@ -1,3 +1,4 @@
+#include <set>
 #include "../Library/KeyOpinions.h"
 #include "BrowserView.h"
 #include "../Library/UserLists.h"
@@ -129,7 +130,33 @@ public:
         g.setFont (Theme::font (13.5f, isSourceRoot));
         juce::String label = name;
         if (node != nullptr && node->isSmart) label += "  (dynamic)";
-        if (node != nullptr && node->isFolder && ! node->trackIndices.empty()) label += "  (" + juce::String ((int) node->trackIndices.size()) + ")";
+
+        // how many tracks: a playlist's, every different track inside a folder, or the whole source
+        int count = -1;
+        if (allTracks && src != nullptr) count = (int) src->tracks.size();
+        else if (node != nullptr && ! node->isFolder) count = (int) node->trackIndices.size();
+        else if (node != nullptr)
+        {
+            std::set<int> all;
+            std::function<void (const PlaylistNode&)> walk = [&] (const PlaylistNode& n)
+            {
+                all.insert (n.trackIndices.begin(), n.trackIndices.end());
+                for (auto& c : n.children) walk (c);
+            };
+            walk (*node);
+            count = (int) all.size();
+        }
+        if (count >= 0 && ! isSourceRoot)
+        {
+            g.setFont (psyched::Fonts::value (11.0f));
+            const auto txt = juce::String (count);
+            const float cw = g.getCurrentFont().getStringWidthFloat (txt) + 10.0f;
+            auto cr = r.removeFromRight (cw);
+            g.setColour (Theme::textDim.withAlpha (count == 0 ? 0.45f : 0.85f));
+            g.drawText (txt, cr, juce::Justification::centredRight, false);
+            g.setColour (isSourceRoot ? Theme::text : Theme::text.withAlpha (0.9f));
+            g.setFont (Theme::font (13.5f, isSourceRoot));
+        }
         if (isSourceRoot && src->error.isNotEmpty()) label += "  -  " + src->error;
         if (isSourceRoot && src->kind == LibrarySource::Kind::centrifuge)
         {
@@ -1052,8 +1079,7 @@ void BrowserView::showTrackMenu (int)
     }
     m.addItem (64, "Lock...  (what can't be changed: grid, cues, phrases, rating ...)");
     m.addSeparator();
-    m.addItem (14, "Analyse  (waveform; grid, BPM and key where missing)");
-    m.addItem (15, "Analyse again  (replace the grid, BPM and key)");
+    m.addItem (14, "Analyse...  (pick: beat grid, BPM, key, waveform)");
     m.addItem (13, "Separate stems now (pre-analysis quality - replaces lower-quality stems)");
     juce::Component::SafePointer<BrowserView> safe (this);
     m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(), [safe, tracks] (int r)
@@ -1082,7 +1108,6 @@ void BrowserView::showTrackMenu (int)
         else if (r == 12) safe->onTrackAction (tracks, "plays.reset");
         else if (r == 13) safe->onTrackAction (tracks, "stems.separate");
         else if (r == 14) safe->onTrackAction (tracks, "analyse");
-        else if (r == 15) safe->onTrackAction (tracks, "analyse.again");
         else if (r == 40) safe->onTrackAction (tracks, "key.keep");
         else if (r == 41) safe->onTrackAction (tracks, "key.alt");
         else if (r == 20) safe->onTrackAction (tracks, "reveal");
@@ -1474,7 +1499,7 @@ void BrowserView::showTreeMenu (Item& item)
     if (! tracks.empty())
     {
         m.addSeparator();
-        m.addItem (40, "Analyse all  (" + juce::String ((int) tracks.size()) + " tracks)");
+        m.addItem (40, "Analyse all...  (" + juce::String ((int) tracks.size()) + " tracks)");
         m.addItem (41, "Separate stems for all");
         m.addItem (42, "Export this list to a USB stick...");
     }

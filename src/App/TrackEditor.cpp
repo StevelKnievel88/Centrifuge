@@ -555,6 +555,18 @@ void TrackEditor::gridAction (int deck, const juce::String& action)
     syncOthers (deck);
 }
 
+void TrackEditor::moveHotCue (int deck, int from, int to)
+{
+    if (from == to || from < 0 || from >= 8 || to < 0 || to >= 8 || isLocked (deck, UserLists::lockHotCues)) return;
+    editVersion (deck, [&] (TrackVersion& v)
+    {
+        if (! v.hot[(size_t) from]) return;
+        std::swap (v.hot[(size_t) from], v.hot[(size_t) to]);
+        if (v.hot[(size_t) to]) v.hot[(size_t) to]->hotIndex = to;
+        if (v.hot[(size_t) from]) v.hot[(size_t) from]->hotIndex = from;
+    });
+}
+
 void TrackEditor::convertCue (int deck, bool fromHot, int index, int target, double loopBeats)
 {
     auto& s = sessions[(size_t) deck];

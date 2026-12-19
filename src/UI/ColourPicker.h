@@ -27,12 +27,47 @@ struct SavedColours
 {
     struct Entry { juce::String name; juce::Colour colour; };
 
-    SavedColours (const char* fileName, const char* title) : fileName (fileName), title (title) {}
+    SavedColours (juce::String file, juce::String name, bool own = false) : fileName (std::move (file)), title (std::move (name)), custom (own) {}
 
     static SavedColours& cues()    { static SavedColours c ("saved-colours.json", "Cue palette"); return c; }
     static SavedColours& buttons() { static SavedColours c ("button-colours.json", "Button palette"); return c; }
     static SavedColours& tags()    { static SavedColours c ("tag-colours.json", "Tag palette"); return c; }
-    static std::array<SavedColours*, 3> all() { return { &cues(), &buttons(), &tags() }; }
+
+    /** Every palette: the three built in (cues, buttons, tags), then the ones you've made (Settings > COLOUR PALETTES). */
+    static std::vector<SavedColours*> all()
+    {
+        std::vector<SavedColours*> v { &cues(), &buttons(), &tags() };
+        for (auto& c : customs()) v.push_back (c.get());
+        return v;
+    }
+    /** A new palette of your own. */
+    static SavedColours* create (const juce::String& name)
+    {
+        int n = 1;
+        auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Centrifuge");
+        while (dir.getChildFile ("palette-" + juce::String (n) + ".json").exists()) ++n;
+        customs().push_back (std::make_unique<SavedColours> ("palette-" + juce::String (n) + ".json", name, true));
+        customs().back()->loaded = true;
+        customs().back()->save();
+        saveCustoms();
+        return customs().back().get();
+    }
+    static void destroy (SavedColours* p)
+    {
+        auto& c = customs();
+        for (auto it = c.begin(); it != c.end(); ++it)
+            if (it->get() == p) { p->file().deleteFile(); c.erase (it); saveCustoms(); return; }
+    }
+    void rename (const juce::String& name) { if (custom && name.isNotEmpty()) { title = name; saveCustoms(); } }
+    bool isCustom() const { return custom; }
+    void move (int index, int by)
+    {
+        auto& l = list();
+        const int to = index + by;
+        if (index < 0 || index >= (int) l.size() || to < 0 || to >= (int) l.size()) return;
+        std::swap (l[(size_t) index], l[(size_t) to]);
+        save();
+    }
 
     juce::File file() const
     {
@@ -76,68 +111,78 @@ struct SavedColours
         save();
     }
     static constexpr int maxShown = 40;
+    /** Colour menus' "Edit palettes..." (the app opens Settings > COLOUR PALETTES). */
+    inline static std::function<void()> openEditor;
 
-    const char* fileName;
+    juce::String fileName;
     juce::String title;
 private:
     std::vector<Entry> entries;
     bool loaded = false;
+    bool custom = false;
+
+    static juce::File customsFile()
+    {
+        return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Centrifuge").getChildFile ("palettes.json");
+    }
+    static std::vector<std::unique_ptr<SavedColours>>& customs()
+    {
+        static std::vector<std::unique_ptr<SavedColours>> c;
+        static bool read = false;
+        if (! read)
+        {
+            read = true;
+            if (auto* a = juce::JSON::parse (customsFile()).getArray())
+                for (auto& e : *a)
+                    c.push_back (std::make_unique<SavedColours> (e["file"].toString(), e["title"].toString(), true));
+        }
+        return c;
+    }
+    static void saveCustoms()
+    {
+        juce::Array<juce::var> a;
+        for (auto& p : customs())
+        {
+            auto* o = new juce::DynamicObject();
+            o->setProperty ("title", p->title);
+            o->setProperty ("file", p->fileName);
+            a.add (juce::var (o));
+        }
+        customsFile().getParentDirectory().createDirectory();
+        customsFile().replaceWithText (juce::JSON::toString (juce::var (a)));
+    }
 };
 
-/** Your saved colours from a library (ids baseId+20 ..), "Custom colour..." (baseId+16) and a submenu to delete
-    saved ones (baseId+60 ..). */
+/** Every palette as a submenu (the given library first; ids baseId + 1000 + palette * 100 + colour), then
+    "Custom colour..." (baseId+16, + in the picker saves to `lib`) and "Edit palettes..." (baseId+17). */
 inline void addSavedColourItems (juce::PopupMenu& m, int baseId, juce::Colour current, SavedColours& lib)
 {
-    const auto& saved = lib.list();
-    if (! saved.empty())
+    m.addSeparator();
+    const auto libs = SavedColours::all();
+    std::vector<int> order;
+    for (int li = 0; li < (int) libs.size(); ++li) if (libs[(size_t) li] == &lib) order.push_back (li);
+    for (int li = 0; li < (int) libs.size() && li < 30; ++li) if (libs[(size_t) li] != &lib) order.push_back (li);
+    for (int li : order)
     {
-        m.addSeparator();
-        m.addSectionHeader (lib.title);
-        for (int i = 0; i < juce::jmin ((int) saved.size(), SavedColours::maxShown); ++i)
+        auto& p = *libs[(size_t) li];
+        const auto& cols = p.list();
+        juce::PopupMenu sub;
+        bool has = false;
+        for (int i = 0; i < juce::jmin ((int) cols.size(), 99); ++i)
         {
-            juce::PopupMenu::Item item (saved[(size_t) i].name);
-            item.itemID = baseId + 20 + i;
-            item.colour = saved[(size_t) i].colour;
-            item.isTicked = current.getARGB() == saved[(size_t) i].colour.getARGB();
-            m.addItem (item);
+            juce::PopupMenu::Item item (cols[(size_t) i].name);
+            item.itemID = baseId + 1000 + li * 100 + i;
+            item.colour = cols[(size_t) i].colour;
+            item.isTicked = current.getARGB() == cols[(size_t) i].colour.getARGB();
+            has = has || item.isTicked;
+            sub.addItem (item);
         }
+        if (cols.empty()) sub.addItem (-1, "(empty - add colours in Settings > COLOUR PALETTES)", false);
+        m.addSubMenu (p.title + "  (" + juce::String ((int) cols.size()) + ")", sub, true, nullptr, has);
     }
     m.addSeparator();
     m.addItem (baseId + 16, "Custom colour...  (+ in the picker saves it to the " + lib.title.toLowerCase() + ")");
-    if (! saved.empty())
-    {
-        juce::PopupMenu del;
-        for (int i = 0; i < juce::jmin ((int) saved.size(), SavedColours::maxShown); ++i)
-        {
-            juce::PopupMenu::Item item ("Delete \"" + saved[(size_t) i].name + "\"");
-            item.itemID = baseId + 60 + i;
-            item.colour = saved[(size_t) i].colour;
-            del.addItem (item);
-        }
-        m.addSubMenu ("Delete a colour from the " + lib.title.toLowerCase(), del);
-        // copy a colour into another palette, so they can be used everywhere
-        juce::PopupMenu copy;
-        int li = 0;
-        for (auto* other : SavedColours::all())
-        {
-            if (other != &lib)
-            {
-                juce::PopupMenu sub;
-                for (int i = 0; i < juce::jmin ((int) saved.size(), SavedColours::maxShown); ++i)
-                {
-                    juce::PopupMenu::Item item (saved[(size_t) i].name);
-                    item.itemID = baseId + 5000 + li * 100 + i;
-                    item.colour = saved[(size_t) i].colour;
-                    sub.addItem (item);
-                }
-                sub.addSeparator();
-                sub.addItem (baseId + 5000 + li * 100 + 99, "All of them");
-                copy.addSubMenu ("To the " + other->title.toLowerCase(), sub);
-            }
-            ++li;
-        }
-        m.addSubMenu ("Copy to another palette", copy);
-    }
+    m.addItem (baseId + 17, "Edit palettes...", SavedColours::openEditor != nullptr);
 }
 
 /** The rekordbox colours as menu items (ids baseId .. baseId+15). */
@@ -154,19 +199,15 @@ inline void addCueColourPresets (juce::PopupMenu& m, int baseId, juce::Colour cu
     }
 }
 
-/** Adds the rekordbox colours to a menu (ids baseId .. baseId+15), then the cue palette (see addSavedColourItems).
-    Handle the result with handleCueColourMenu. */
+/** The rekordbox colours (ids baseId .. baseId+15) and every palette, each as a submenu. Handle the result with
+    handleCueColourMenu. */
 inline void addCueColourItems (juce::PopupMenu& m, int baseId, juce::Colour current)
 {
-    const auto& cols = rekordboxCueColours();
-    for (int i = 0; i < (int) cols.size(); ++i)
-    {
-        juce::PopupMenu::Item item (cols[(size_t) i].name);
-        item.itemID = baseId + i;
-        item.colour = juce::Colour (cols[(size_t) i].argb);
-        item.isTicked = current.getARGB() == cols[(size_t) i].argb;
-        m.addItem (item);
-    }
+    juce::PopupMenu rb;
+    addCueColourPresets (rb, baseId, current);
+    bool ticked = false;
+    for (auto& c : rekordboxCueColours()) ticked = ticked || current.getARGB() == c.argb;
+    m.addSubMenu ("rekordbox colours  (16)", rb, true, nullptr, ticked);
     addSavedColourItems (m, baseId, current, SavedColours::cues());
 }
 
@@ -176,6 +217,20 @@ class ColourPickerBubble;
     `set` gets the chosen colour (live while the custom picker is dragged). */
 inline bool handleCueColourMenu (int result, int baseId, juce::Rectangle<int> screenArea, juce::Colour current,
                                  std::function<void (juce::Colour)> set);
+
+/** "Move to pad" for hot cue `pad`: ids 400 + target pad. A pad in use swaps. (State: a deck's state, with hotStart.) */
+template <typename State>
+juce::PopupMenu moveToPadMenu (const State& st, int pad)
+{
+    juce::PopupMenu m;
+    for (int t = 0; t < 8; ++t)
+    {
+        const auto letter = juce::String::charToString ((juce::juce_wchar) ('A' + t));
+        const bool used = st.hotStart[(size_t) t].load() >= 0.0;
+        m.addItem (400 + t, letter + (t == pad ? "  (this one)" : used ? "  (swap with it)" : "  (empty)"), t != pad);
+    }
+    return m;
+}
 
 /** Loop locator modes: ids baseId (normal), baseId+1 (active), baseId+10+n (cycle n times: 2, 4, 8, 16, 32). */
 inline void addLoopModeItems (juce::PopupMenu& m, int baseId, int mode, int cycles)
@@ -321,6 +376,16 @@ inline bool handleSavedColourMenu (int result, int baseId, juce::Rectangle<int> 
     const auto& saved = lib.list();
     if (result == baseId + 16)
         ColourPickerBubble::show (screenArea, current, set, lib);
+    else if (result == baseId + 17)
+    {
+        if (SavedColours::openEditor) SavedColours::openEditor();
+    }
+    else if (result >= baseId + 1000 && result < baseId + 1000 + 30 * 100)
+    {
+        const auto libs = SavedColours::all();
+        const int li = (result - baseId - 1000) / 100, i = (result - baseId - 1000) % 100;
+        if (li < (int) libs.size() && i < (int) libs[(size_t) li]->list().size()) set (libs[(size_t) li]->list()[(size_t) i].colour);
+    }
     else if (result >= baseId + 20 && result < baseId + 20 + (int) saved.size() && result < baseId + 60)
         set (saved[(size_t) (result - baseId - 20)].colour);
     else if (result >= baseId + 60 && result < baseId + 100)

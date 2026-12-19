@@ -72,7 +72,9 @@ struct AppSettings
     bool pcRenderGpu = true;            // draw the main window on the GPU (OpenGL) instead of the CPU
     float waveformScaleCap = 1.5f;      // cap tile render resolution (1 cheapest .. 4 full high-DPI sharpness)
     bool showFrameTime = false;
-    bool cuesFollowGrid = true;         // grid moves take the hot cues, markers, loops and phrases with them         // show a paint-time / fps readout on the waveforms
+    bool cuesFollowGrid = true;
+    int analyseParts = 15;              // Analyse...: 1 beat grid, 2 BPM, 4 key, 8 waveform
+    bool analyseReplace = false;        // Analyse...: replace what's there (else only fill in what's missing)         // grid moves take the hot cues, markers, loops and phrases with them         // show a paint-time / fps readout on the waveforms
     bool foldSkips = true;             // fold skipped sections out of the scrolling waveform
     float playheadPosition = 0.5f;     // across the scrolling waveform (0.5 = centre)
     std::array<float, 2> laneSplit { 0.5f, 0.5f };   // top lane share of each deck's waveform area
